@@ -297,3 +297,46 @@ button.demo-tag:hover { background: var(--surface-2); }
 .kind-select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12.5px; color: var(--text-2); }
 .check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text-2); margin-top: 6px; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--surface-3); border: 1px solid var(--border); border-radius: 12px; padding: 10px 16px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); animation: fade 0.2s ease; z-index: 20; }
+
+/* ───────── Budget drill-down ───────── */
+.budget-card { text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.15s; }
+.budget-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.budget-card:active { transform: scale(0.99); }
+.budget-card.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface-1)); }
+.budget-card .chev { margin-left: auto; color: var(--text-3); font-size: 20px; }
+.budget-list li.clickable { cursor: pointer; border-radius: 10px; margin: -6px -8px; padding: 6px 8px; transition: background 0.12s; }
+.budget-list li.clickable:hover { background: var(--surface-2); }
+.month-nav { display: flex; gap: 6px; }
+.month-nav button { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); font-size: 18px; line-height: 1; }
+.month-nav button:disabled { opacity: 0.35; cursor: default; }
+.drawer.wide { width: 400px; }
+.with-drawer.open:has(.drawer.wide) { margin-right: 416px; }
+.drawer-meter { width: 100%; margin: 4px 0 10px; }
+.drawer .eyebrow { margin-top: 10px; }
+.merchant-bars { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; gap: 10px; }
+.merchant-bars .budget-line { margin-bottom: 4px; font-size: 13px; }
+.merchant-bars .bar { height: 6px; border-radius: 99px; background: var(--surface-2); }
+.merchant-bars .bar > div { height: 100%; border-radius: 99px; background: var(--series-1); }
+.drawer-list-head { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 8px; }
+.small-seg button { padding: 3px 9px; font-size: 11.5px; }
+.drawer-tx { width: 100%; }
+.drawer-tx li { padding: 10px 0; }
+.tx-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+select.move { background: none; border: 0; color: var(--text-3); font: inherit; font-size: 11.5px; padding: 0; cursor: pointer; text-align: right; }
+select.move:hover { color: var(--accent); }
+
+/* ───────── Net worth breakdown & account settings ───────── */
+.bd-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.bd-head { display: flex; justify-content: space-between; font-weight: 600; padding-bottom: 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.bd-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 13.5px; }
+.bd-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct-row { align-items: flex-start !important; }
+.acct-row > .avatar, .acct-row > .tx-amt, .acct-row > .icon-btn { margin-top: 2px; }
+.acct-row.excluded .tx-amt, .acct-row.excluded .tx-merchant { opacity: 0.55; }
+.icon-btn { background: none; border: 1px solid transparent; border-radius: 8px; width: 30px; height: 30px; color: var(--text-2); font-size: 16px; line-height: 1; }
+.icon-btn:hover, .icon-btn[aria-expanded="true"] { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.acct-settings { display: grid; gap: 8px; margin-top: 10px; padding: 12px; background: var(--surface-2); border-radius: 12px; max-width: 560px; }
+.acct-settings > label:first-child { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--text-2); }
+.acct-settings .check { margin-top: 0; }
+.acct-settings .check { flex-wrap: wrap; }
+.acct-settings .check .muted { flex-basis: 100%; padding-left: 24px; font-size: 12px; }

@@ -33,6 +33,10 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
            symbol TEXT NOT NULL, name TEXT NOT NULL, shares REAL NOT NULL, market_value REAL NOT NULL, cost_basis REAL);
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
+    // Columns added after the first release. ALTER fails harmlessly if they already exist.
+    for col in ["excluded INTEGER NOT NULL DEFAULT 0", "inverted INTEGER NOT NULL DEFAULT 0"] {
+        let _ = c.execute(&format!("ALTER TABLE accounts ADD COLUMN {col}"), []);
+    }
     Ok(c)
 }
 
@@ -153,7 +157,11 @@ pub struct AccountOut {
     name: String,
     institution: String,
     kind: String,
+    /// Balance as used in totals (sign-flipped if the user asked).
     balance: f64,
+    available: Option<f64>,
+    excluded: bool,
+    inverted: bool,
     updated_at: String,
 }
 
@@ -200,9 +208,16 @@ pub struct Snapshot {
 
 pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> {
     let accounts: Vec<AccountOut> = c
-        .prepare("SELECT id, name, institution, kind, balance, updated_at FROM accounts ORDER BY institution, name")?
+        .prepare("SELECT id, name, institution, kind, balance, updated_at, available, excluded, inverted FROM accounts ORDER BY institution, name")?
         .query_map([], |r| {
-            Ok(AccountOut { id: r.get(0)?, name: r.get(1)?, institution: r.get(2)?, kind: r.get(3)?, balance: r.get(4)?, updated_at: local_date(r.get(5)?) })
+            let inverted: bool = r.get(8)?;
+            let sign = if inverted { -1.0 } else { 1.0 };
+            Ok(AccountOut {
+                id: r.get(0)?, name: r.get(1)?, institution: r.get(2)?, kind: r.get(3)?,
+                balance: sign * r.get::<_, f64>(4)?,
+                updated_at: local_date(r.get(5)?),
+                available: r.get(6)?, excluded: r.get(7)?, inverted,
+            })
         })?
         .collect::<Result<_, _>>()?;
     let transactions: Vec<TxOut> = c
@@ -237,7 +252,9 @@ pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> 
 /// earliest one flat before that.
 pub fn net_worth_history(c: &Connection, today: NaiveDate, days: i64) -> rusqlite::Result<Vec<PointOut>> {
     let accts: Vec<(String, String, f64)> =
-        c.prepare("SELECT id, kind, balance FROM accounts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        c.prepare("SELECT id, kind, CASE WHEN inverted=1 THEN -balance ELSE balance END FROM accounts WHERE excluded=0")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
     if accts.is_empty() {
         return Ok(vec![]);
     }
@@ -254,7 +271,7 @@ pub fn net_worth_history(c: &Connection, today: NaiveDate, days: i64) -> rusqlit
     for (id, kind, balance) in &accts {
         if kind == "brokerage" || kind == "crypto" {
             let snaps: Vec<(String, f64)> = c
-                .prepare("SELECT date, balance FROM balance_snapshots WHERE account_id=?1 ORDER BY date")?
+                .prepare("SELECT s.date, CASE WHEN a.inverted=1 THEN -s.balance ELSE s.balance END FROM balance_snapshots s JOIN accounts a ON a.id=s.account_id WHERE s.account_id=?1 ORDER BY s.date")?
                 .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             let mut idx = 0;
@@ -320,6 +337,12 @@ pub fn mark_reviewed(c: &Connection, ids: &[String]) -> rusqlite::Result<()> {
     for id in ids {
         st.execute([id])?;
     }
+    Ok(())
+}
+
+/// `excluded`: leave out of net worth. `inverted`: the bank reports this balance with the opposite sign.
+pub fn set_account_flags(c: &Connection, id: &str, excluded: bool, inverted: bool) -> rusqlite::Result<()> {
+    c.execute("UPDATE accounts SET excluded=?2, inverted=?3 WHERE id=?1", params![id, excluded, inverted])?;
     Ok(())
 }
 
@@ -425,6 +448,26 @@ mod tests {
         let unreviewed: Vec<String> = c.prepare("SELECT description FROM transactions WHERE reviewed=0").unwrap()
             .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
         assert_eq!(unreviewed, vec!["New"]);
+    }
+
+    #[test]
+    fn excluded_and_inverted_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let set = parse(r#"{"accounts":[
+            {"id":"chk","name":"Checking","balance":"1000","balance-date":0,"org":{"id":"b"}},
+            {"id":"cc","name":"Visa","balance":"300","balance-date":0,"org":{"id":"b"}},
+            {"id":"loan","name":"Auto Loan","balance":"-9000","balance-date":0,"org":{"id":"b"}}]}"#).unwrap();
+        apply_simplefin(&mut c, &set, "2026-11-01", day("2026-12-02")).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let total = |c: &Connection| net_worth_history(c, today, 30).unwrap().last().unwrap().value;
+        assert_eq!(total(&c), -7700.0);
+        set_account_flags(&c, "sf:b:cc", false, true).unwrap(); // card owed reported as positive
+        set_account_flags(&c, "sf:b:loan", true, false).unwrap(); // leave the loan out
+        assert_eq!(total(&c), 700.0);
+        // Re-syncing doesn't undo the user's choices.
+        apply_simplefin(&mut c, &set, "2026-11-01", day("2026-12-02")).unwrap();
+        assert_eq!(total(&c), 700.0);
     }
 
     #[test]

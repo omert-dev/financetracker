@@ -12,6 +12,12 @@ export interface Account {
   balance: number;
   mask?: string;
   updatedAt: string;
+  /** For credit cards: remaining credit, as the bank reports it. */
+  available?: number | null;
+  /** Left out of net worth and totals. */
+  excluded?: boolean;
+  /** Bank reports this balance with the opposite sign; already applied to `balance`. */
+  inverted?: boolean;
 }
 
 export type CategoryId =

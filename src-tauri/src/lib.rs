@@ -71,6 +71,11 @@ fn set_account_kind(state: State<AppState>, id: String, kind: String) -> CmdResu
     db::set_account_kind(&state.db.lock().unwrap(), &id, &kind).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn set_account_flags(state: State<AppState>, id: String, excluded: bool, inverted: bool) -> CmdResult<()> {
+    db::set_account_flags(&state.db.lock().unwrap(), &id, excluded, inverted).map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -92,7 +97,8 @@ pub fn run() {
             sync_now,
             set_category,
             mark_reviewed,
-            set_account_kind
+            set_account_kind,
+            set_account_flags
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ledger");

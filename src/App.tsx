@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import type { CategoryId } from "./data/types";
 import { useStore } from "./data/store";
 import { Accounts, relative } from "./pages/Accounts";
 import { Budgets } from "./pages/Budgets";
@@ -26,6 +27,8 @@ const NAV: { page: Page; icon: ReactNode; key: string }[] = [
 
 export function App() {
   const [page, setPage] = useState<Page>("Dashboard");
+  const [budgetFocus, setBudgetFocus] = useState<CategoryId | null>(null);
+  const clearFocus = useCallback(() => setBudgetFocus(null), []);
   const { source, transactions, sync, syncNow } = useStore();
   const toReview = transactions.filter((t) => !t.reviewed).length;
 
@@ -72,9 +75,9 @@ export function App() {
             <span className="sync muted">Demo data</span>
           )}
         </header>
-        {page === "Dashboard" && <Dashboard go={setPage} />}
+        {page === "Dashboard" && <Dashboard go={setPage} openBudget={(c) => { setBudgetFocus(c); setPage("Budgets"); }} />}
         {page === "Transactions" && <Transactions />}
-        {page === "Budgets" && <Budgets />}
+        {page === "Budgets" && <Budgets focus={budgetFocus} onFocusHandled={clearFocus} />}
         {page === "Recurring" && <Recurring />}
         {page === "Investments" && <Investments />}
         {page === "Accounts" && <Accounts />}

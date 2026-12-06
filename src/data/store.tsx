@@ -31,6 +31,7 @@ interface Store {
   recategorize: (id: string, category: CategoryId, remember?: boolean) => Promise<number>;
   markReviewed: (ids: string[]) => void;
   setAccountKind: (id: string, kind: Account["kind"]) => void;
+  setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => void;
 }
 
 const Ctx = createContext<Store | null>(null);
@@ -118,7 +119,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     if (live) {
-      const investmentsValue = live.accounts.filter((a) => a.kind === "brokerage" || a.kind === "crypto").reduce((s, a) => s + a.balance, 0);
+      const counted = live.accounts.filter((a) => !a.excluded);
+      const investmentsValue = counted.filter((a) => a.kind === "brokerage" || a.kind === "crypto").reduce((s, a) => s + a.balance, 0);
       return {
         ...common,
         source: "live",
@@ -127,7 +129,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         holdings: live.holdings,
         transactions: live.transactions,
         netWorthHistory: live.netWorthHistory,
-        netWorth: live.accounts.reduce((s, a) => s + a.balance, 0),
+        netWorth: counted.reduce((s, a) => s + a.balance, 0),
         investmentsValue,
         lastTick: live.lastSync ?? 0,
         recategorize: async (id, category, remember = true) => {
@@ -140,6 +142,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         },
         setAccountKind: (id, kind) => {
           api.setAccountKind(id, kind).then(reload);
+        },
+        setAccountFlags: (id, excluded, inverted) => {
+          api.setAccountFlags(id, excluded, inverted).then(reload);
         },
       };
     }
@@ -168,6 +173,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       markReviewed: (ids) => setDemoTx((ts) => ts.map((t) => (ids.includes(t.id) ? { ...t, reviewed: true } : t))),
       setAccountKind: () => {},
+      setAccountFlags: () => {},
     };
   }, [live, ready, sync, demoFeed, demoTx, reload]);
 

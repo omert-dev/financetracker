@@ -7,11 +7,12 @@ import { detectRecurring } from "../lib/recurring";
 import { cumulativeSpend, spendByCategory, useStore } from "../data/store";
 import { money, money0, shortDate, signedMoney, signedPct } from "../lib/format";
 import type { Page } from "../App";
+import type { CategoryId } from "../data/types";
 
 type Range = "1M" | "3M" | "YTD" | "1Y";
 const RANGE_DAYS: Record<Range, number> = { "1M": 30, "3M": 91, YTD: 0, "1Y": 365 };
 
-export function Dashboard({ go }: { go: (p: Page) => void }) {
+export function Dashboard({ go, openBudget }: { go: (p: Page) => void; openBudget: (c: CategoryId) => void }) {
   const { netWorth, transactions, accounts, markReviewed, netWorthHistory: history } = useStore();
   const TODAY = new Date();
   const [range, setRange] = useState<Range>("3M");
@@ -56,7 +57,7 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
     { label: "Cash", kinds: ["checking", "savings"] },
     { label: "Credit cards", kinds: ["credit"] },
     { label: "Investments", kinds: ["brokerage", "crypto"] },
-  ].map((g) => ({ ...g, total: accounts.filter((a) => g.kinds.includes(a.kind)).reduce((s, a) => s + a.balance, 0) }));
+  ].map((g) => ({ ...g, total: accounts.filter((a) => !a.excluded && g.kinds.includes(a.kind)).reduce((s, a) => s + a.balance, 0) }));
 
   return (
     <div className="page">
@@ -90,7 +91,7 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
         <Card title="Budgets" action={<button className="link" onClick={() => go("Budgets")}>See all →</button>}>
           <ul className="budget-list">
             {budgets.map((b) => (
-              <li key={b.id}>
+              <li key={b.id} className="clickable" tabIndex={0} onClick={() => openBudget(b.id)} onKeyDown={(e) => e.key === "Enter" && openBudget(b.id)}>
                 <div className="budget-line">
                   <span className="cat"><span className="emoji">{b.emoji}</span>{b.name}</span>
                   <span className="num"><b>{money0(b.spent)}</b> <span className="muted">of {money0(b.budget!)}</span></span>

@@ -29,6 +29,7 @@ export const api = {
   setCategory: (id: string, category: CategoryId, remember: boolean) => invoke<number>("set_category", { id, category, remember }),
   markReviewed: (ids: string[]) => invoke<void>("mark_reviewed", { ids }),
   setAccountKind: (id: string, kind: Account["kind"]) => invoke<void>("set_account_kind", { id, kind }),
+  setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => invoke<void>("set_account_flags", { id, excluded, inverted }),
   onSync: (started: () => void, finished: (r: SyncReport) => void) => {
     const a = listen("sync-started", started);
     const b = listen<SyncReport>("sync-finished", (e) => finished(e.payload));

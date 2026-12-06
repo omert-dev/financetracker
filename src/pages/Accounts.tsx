@@ -16,32 +16,19 @@ const KIND_LABEL: Record<Account["kind"], string> = {
 };
 
 export function Accounts() {
-  const { accounts, source, setAccountKind } = useStore();
+  const { accounts, source } = useStore();
   return (
     <div className="page">
       <SimpleFinCard />
+      {accounts.length > 0 && <Breakdown accounts={accounts} />}
       {GROUPS.map((g) => {
         const list = accounts.filter((a) => g.kinds.includes(a.kind));
         if (list.length === 0) return null;
-        const total = list.reduce((s, a) => s + a.balance, 0);
+        const total = list.filter((a) => !a.excluded).reduce((s, a) => s + a.balance, 0);
         return (
           <Card key={g.label} title={g.label} action={<b className={total < 0 ? "neg num" : "num"}>{money(total)}</b>} className="flush">
             <ul className="tx-list">
-              {list.map((a) => (
-                <li key={a.id}>
-                  <Avatar name={a.institution} />
-                  <div className="tx-main">
-                    <div className="tx-merchant">{a.name}{a.mask && <span className="muted"> ••{a.mask}</span>}</div>
-                    <div className="tx-cat">{a.institution}</div>
-                  </div>
-                  {source === "live" && (
-                    <select className="kind-select" value={a.kind} aria-label={`Account type for ${a.name}`} onChange={(e) => setAccountKind(a.id, e.target.value as Account["kind"])}>
-                      {Object.entries(KIND_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-                    </select>
-                  )}
-                  <div className={`tx-amt ${a.balance < 0 ? "neg" : ""}`}>{money(a.balance)}</div>
-                </li>
-              ))}
+              {list.map((a) => <AccountRow key={a.id} a={a} editable={source === "live"} />)}
             </ul>
           </Card>
         );
@@ -53,6 +40,83 @@ export function Accounts() {
         </ul>
       </Card>
     </div>
+  );
+}
+
+/** Where net worth comes from: every account that counts, assets vs. debts, biggest first. */
+function Breakdown({ accounts }: { accounts: Account[] }) {
+  const counted = accounts.filter((a) => !a.excluded);
+  const assets = counted.filter((a) => a.balance > 0).sort((a, b) => b.balance - a.balance);
+  const debts = counted.filter((a) => a.balance < 0).sort((a, b) => a.balance - b.balance);
+  const totalA = assets.reduce((s, a) => s + a.balance, 0);
+  const totalD = debts.reduce((s, a) => s + a.balance, 0);
+  const excluded = accounts.length - counted.length;
+  const Col = ({ title, list, total }: { title: string; list: Account[]; total: number }) => (
+    <div className="bd-col">
+      <div className="bd-head"><span>{title}</span><b className={total < 0 ? "neg num" : "num"}>{money(total)}</b></div>
+      {list.length === 0 && <div className="muted small">None</div>}
+      {list.map((a) => (
+        <div key={a.id} className="bd-row">
+          <span className="bd-name">{a.name}<span className="muted"> · {a.institution}</span></span>
+          <span className={`num ${a.balance < 0 ? "neg" : ""}`}>{money(a.balance)}</span>
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <Card title="Net worth breakdown" action={<b className={`num ${totalA + totalD < 0 ? "neg" : ""}`}>{money(totalA + totalD)}</b>}>
+      <div className="bd-grid">
+        <Col title="Assets" list={assets} total={totalA} />
+        <Col title="Debts" list={debts} total={totalD} />
+      </div>
+      <p className="footnote">
+        Balances are exactly what your bank reports through SimpleFIN. If one looks wrong, click the ⋯ next to that account below to flip its sign or leave it out of net worth.
+        {excluded > 0 ? ` ${excluded} account${excluded === 1 ? " is" : "s are"} currently left out.` : ""}
+      </p>
+    </Card>
+  );
+}
+
+function AccountRow({ a, editable }: { a: Account; editable: boolean }) {
+  const { setAccountKind, setAccountFlags } = useStore();
+  const [open, setOpen] = useState(false);
+  return (
+    <li className={`acct-row ${a.excluded ? "excluded" : ""}`}>
+      <Avatar name={a.institution} />
+      <div className="tx-main">
+        <div className="tx-merchant">
+          {a.name}{a.mask && <span className="muted"> ••{a.mask}</span>}
+          {a.excluded && <span className="pill quiet">Not in net worth</span>}
+          {a.inverted && <span className="pill quiet">Sign flipped</span>}
+        </div>
+        <div className="tx-cat">
+          {a.institution}
+          {a.kind === "credit" && a.available != null ? ` · ${money(a.available)} available` : ""}
+        </div>
+        {open && (
+          <div className="acct-settings">
+            <label>
+              Type
+              <select className="kind-select" value={a.kind} onChange={(e) => setAccountKind(a.id, e.target.value as Account["kind"])}>
+                {Object.entries(KIND_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={!a.excluded} onChange={(e) => setAccountFlags(a.id, !e.target.checked, !!a.inverted)} />
+              Count in net worth
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={!!a.inverted} onChange={(e) => setAccountFlags(a.id, !!a.excluded, e.target.checked)} />
+              Flip balance sign <span className="muted">(use if a card shows what you owe as money you have, or the reverse)</span>
+            </label>
+          </div>
+        )}
+      </div>
+      <div className={`tx-amt ${a.balance < 0 ? "neg" : ""}`}>{money(a.balance)}</div>
+      {editable && (
+        <button className="icon-btn" aria-label={`Settings for ${a.name}`} aria-expanded={open} onClick={() => setOpen(!open)}>⋯</button>
+      )}
+    </li>
   );
 }
 
