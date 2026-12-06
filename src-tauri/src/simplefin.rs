@@ -146,17 +146,22 @@ pub fn num(s: &str) -> f64 {
     s.trim().replace(',', "").parse().unwrap_or(0.0)
 }
 
-/// GET /accounts for [start, now]. One request per sync: the Bridge allows ~24 a day.
-pub async fn fetch_accounts(access_url: &str, start_unix: i64) -> Result<AccountSet, SfError> {
+/// GET /accounts for [start, end] (end defaults to now). The Bridge allows ~24 requests a day
+/// and recommends windows of at most 45 days.
+pub async fn fetch_accounts(access_url: &str, start_unix: i64, end_unix: Option<i64>) -> Result<AccountSet, SfError> {
     let mut u = Url::parse(access_url).map_err(|_| SfError::Unauthorized)?;
     let user = u.username().to_string();
     let pass = u.password().map(str::to_string);
     u.set_username("").ok();
     u.set_password(None).ok();
     let base = u.as_str().trim_end_matches('/').to_string();
+    let mut query = vec![("start-date", start_unix.to_string()), ("pending", "1".into())];
+    if let Some(end) = end_unix {
+        query.push(("end-date", end.to_string()));
+    }
     let res = client()
         .get(format!("{base}/accounts"))
-        .query(&[("start-date", start_unix.to_string()), ("pending", "1".into())])
+        .query(&query)
         .basic_auth(user, pass)
         .send()
         .await

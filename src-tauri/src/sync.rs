@@ -10,7 +10,10 @@ pub const SIMPLEFIN_KEY: &str = "simplefin_access_url";
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The Bridge allows roughly 24 requests a day; don't let button-mashing burn them.
 const MIN_GAP_SECS: i64 = 10 * 60;
-const FIRST_SYNC_DAYS: i64 = 90;
+/// SimpleFIN caps a request at 90 days and recommends at most 45, so the first sync
+/// fetches ~88 days as two 44-day windows. Later syncs re-check the last 14 days.
+const WINDOW_DAYS: i64 = 44;
+const FIRST_SYNC_WINDOWS: i64 = 2;
 const OVERLAP_DAYS: i64 = 14;
 
 pub struct AppState {
@@ -37,9 +40,9 @@ pub async fn run(app: &AppHandle, force: bool) -> SyncReport {
         return SyncReport { ok: true, new_transactions: 0, messages: vec![], skipped: true };
     };
     let now = chrono::Utc::now().timestamp();
-    let (last, earliest) = {
+    let (last, history_loaded) = {
         let c = state.db.lock().unwrap();
-        (db::last_sync(&c), db::earliest_transaction(&c))
+        (db::last_sync(&c), db::get_meta(&c, "history_loaded").is_some())
     };
     if let Some(l) = last {
         if !force && now - l < EVERY.as_secs() as i64 - 60 {
@@ -49,19 +52,51 @@ pub async fn run(app: &AppHandle, force: bool) -> SyncReport {
             return SyncReport { ok: true, new_transactions: 0, messages: vec!["Synced a moment ago. SimpleFIN limits how often banks can be refreshed, so try again in a few minutes.".into()], skipped: true };
         }
     }
-    let days = if earliest.is_some() { OVERLAP_DAYS } else { FIRST_SYNC_DAYS };
-    let start = now - days * 86400;
+    // Oldest window first, so the newest response is applied last.
+    let windows: Vec<(i64, Option<i64>)> = if history_loaded {
+        vec![(now - OVERLAP_DAYS * 86400, None)]
+    } else {
+        (0..FIRST_SYNC_WINDOWS)
+            .rev()
+            .map(|i| {
+                let start = now - (i + 1) * WINDOW_DAYS * 86400;
+                (start, if i == 0 { None } else { Some(now - i * WINDOW_DAYS * 86400) })
+            })
+            .collect()
+    };
     let _ = app.emit("sync-started", ());
-    let report = match simplefin::fetch_accounts(&access, start).await {
-        Ok(set) => {
-            let mut c = state.db.lock().unwrap();
-            match db::apply_simplefin(&mut c, &set, &db::local_date(start), now) {
-                Ok(r) => SyncReport { ok: true, new_transactions: r.new_transactions, messages: r.warnings, skipped: false },
-                Err(e) => SyncReport { ok: false, new_transactions: 0, messages: vec![format!("Couldn't save to the local database: {e}")], skipped: false },
+    let mut report = SyncReport { ok: true, new_transactions: 0, messages: vec![], skipped: false };
+    for (start, end) in windows {
+        match simplefin::fetch_accounts(&access, start, end).await {
+            Ok(set) => {
+                let mut c = state.db.lock().unwrap();
+                match db::apply_simplefin(&mut c, &set, &db::local_date(start), now) {
+                    Ok(r) => {
+                        report.new_transactions += r.new_transactions;
+                        for m in r.warnings {
+                            if !report.messages.contains(&m) {
+                                report.messages.push(m);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        report.ok = false;
+                        report.messages.push(format!("Couldn't save to the local database: {e}"));
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                report.ok = false;
+                report.messages.push(e.to_string());
+                break;
             }
         }
-        Err(e) => SyncReport { ok: false, new_transactions: 0, messages: vec![e.to_string()], skipped: false },
-    };
+    }
+    if report.ok && !history_loaded {
+        // Only now is the full first-sync history in place; until then, retry it every time.
+        let _ = db::set_meta(&state.db.lock().unwrap(), "history_loaded", "1");
+    }
     let _ = app.emit("sync-finished", report.clone());
     report
 }

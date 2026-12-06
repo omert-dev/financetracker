@@ -332,13 +332,18 @@ pub fn last_sync(c: &Connection) -> Option<i64> {
     c.query_row("SELECT value FROM meta WHERE key='last_sync'", [], |r| r.get::<_, String>(0)).ok().and_then(|s| s.parse().ok())
 }
 
-pub fn earliest_transaction(c: &Connection) -> Option<String> {
-    c.query_row("SELECT MIN(date) FROM transactions", [], |r| r.get(0)).ok().flatten()
+pub fn get_meta(c: &Connection, key: &str) -> Option<String> {
+    c.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).ok()
+}
+
+pub fn set_meta(c: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])?;
+    Ok(())
 }
 
 pub fn delete_provider_data(c: &Connection, provider: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM accounts WHERE provider=?1", [provider])?;
-    c.execute("DELETE FROM meta WHERE key='last_sync'", [])?;
+    c.execute("DELETE FROM meta WHERE key IN ('last_sync', 'history_loaded')", [])?;
     Ok(())
 }
 

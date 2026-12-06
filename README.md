@@ -41,7 +41,7 @@ Shortcuts: `Ctrl+1` … `Ctrl+6` switch pages.
 - ✅ Dark and light mode follow Windows settings
 - ✅ **SimpleFIN sync** for banks and cards: paste a setup token on the Accounts page (or try SimpleFIN's demo bank)
   - Syncs at launch and every 6 hours while open, plus a Sync button (rate-limited to protect SimpleFIN's ~24 requests/day)
-  - First sync imports 90 days; later syncs re-check the last 14 days so late-posting and pending items settle
+  - First sync imports ~88 days as two 44-day requests (SimpleFIN caps a request at 90 days and recommends 45); later syncs re-check the last 14 days so late-posting and pending items settle
   - Auto-categorization: your rules → merchant category code (MCC) → keywords. Recategorizing a transaction remembers it for that merchant
   - Net-worth history is rebuilt backwards from transactions, so the chart has 90 days of history after the first sync
   - Recurring charges are detected from your transactions

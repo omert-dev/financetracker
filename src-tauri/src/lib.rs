@@ -31,7 +31,7 @@ fn connection_status() -> serde_json::Value {
 async fn connect_simplefin(app: AppHandle, token: String) -> CmdResult<SyncReport> {
     let access = simplefin::claim(&token).await.map_err(|e| e.to_string())?;
     // Check it works before saving, so a bad URL never lands in the keychain.
-    simplefin::fetch_accounts(&access, chrono::Utc::now().timestamp() - 86400).await.map_err(|e| e.to_string())?;
+    simplefin::fetch_accounts(&access, chrono::Utc::now().timestamp() - 86400, None).await.map_err(|e| e.to_string())?;
     secrets::store(SIMPLEFIN_KEY, &access)?;
     Ok(sync::run(&app, true).await)
 }
@@ -110,16 +110,22 @@ mod live_tests {
     async fn live_simplefin_demo() {
         let access = simplefin::claim("https://demo:demo@beta-bridge.simplefin.org/simplefin").await.unwrap();
         let now = chrono::Utc::now().timestamp();
-        let start = now - 90 * 86400;
-        let set = simplefin::fetch_accounts(&access, start).await.unwrap();
-        assert!(!set.accounts.is_empty());
+        let mid = now - 44 * 86400;
+        let start = now - 88 * 86400;
+        let older = simplefin::fetch_accounts(&access, start, Some(mid)).await.unwrap();
+        let newer = simplefin::fetch_accounts(&access, mid, None).await.unwrap();
+        assert!(older.errors.is_empty() && newer.errors.is_empty(), "SimpleFIN warned: {:?} {:?}", older.errors, newer.errors);
+        assert!(!newer.accounts.is_empty());
 
         let dir = tempfile::tempdir().unwrap();
         let mut c = db::open(&dir.path().join("live.db")).unwrap();
-        let r = db::apply_simplefin(&mut c, &set, &db::local_date(start), now).unwrap();
-        assert!(r.new_transactions > 0);
-        let again = db::apply_simplefin(&mut c, &set, &db::local_date(start), now).unwrap();
+        let r1 = db::apply_simplefin(&mut c, &older, &db::local_date(start), now).unwrap();
+        let r2 = db::apply_simplefin(&mut c, &newer, &db::local_date(mid), now).unwrap();
+        assert!(r1.new_transactions > 0 && r2.new_transactions > 0);
+        let again = db::apply_simplefin(&mut c, &newer, &db::local_date(mid), now).unwrap();
         assert_eq!(again.new_transactions, 0, "second sync must not duplicate");
+        let r = db::SyncResult { new_transactions: r1.new_transactions + r2.new_transactions, warnings: vec![] };
+        let set = newer;
 
         let snap = db::snapshot(&c, chrono::Local::now().date_naive()).unwrap();
         let json = serde_json::to_string_pretty(&snap).unwrap();
