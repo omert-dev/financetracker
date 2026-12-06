@@ -1,3 +1,4 @@
+mod ai;
 mod categorize;
 mod db;
 mod prices;
@@ -100,6 +101,40 @@ fn set_excluded(state: State<AppState>, ids: Vec<String>, excluded: bool, whole_
     db::set_excluded(&mut state.db.lock().unwrap(), &ids, excluded, whole_merchant).map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AiStatus {
+    has_key: bool,
+    /// Merchants still in Other that Claude hasn't seen.
+    pending: usize,
+    /// Transactions currently categorized by Claude.
+    categorized: usize,
+}
+
+#[tauri::command]
+fn ai_status(state: State<AppState>) -> CmdResult<AiStatus> {
+    let (pending, categorized) = db::ai_counts(&state.db.lock().unwrap()).map_err(|e| e.to_string())?;
+    Ok(AiStatus { has_key: secrets::get("anthropic_api_key").is_some(), pending, categorized })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRun {
+    pub merchants: usize,
+    pub changed: usize,
+}
+
+/// Ask Claude about every merchant still in Other (names and amounts only).
+#[tauri::command]
+async fn ai_categorize(app: tauri::AppHandle) -> CmdResult<AiRun> {
+    sync::run_ai(&app).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ai_clear(state: State<AppState>) -> CmdResult<()> {
+    db::clear_ai(&mut state.db.lock().unwrap()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn delete_rule(state: State<AppState>, merchant_key: String) -> CmdResult<()> {
     db::delete_rule(&state.db.lock().unwrap(), &merchant_key).map_err(|e| e.to_string())
@@ -126,6 +161,9 @@ pub fn run() {
             secrets::set_secret,
             secrets::has_secret,
             secrets::delete_secret,
+            ai_status,
+            ai_categorize,
+            ai_clear,
             get_snapshot,
             connection_status,
             connect_simplefin,

@@ -95,6 +95,12 @@ pub async fn run(app: &AppHandle, force: bool) -> SyncReport {
         }
     }
     let _ = db::recategorize_auto(&mut state.db.lock().unwrap());
+    // With an Anthropic key saved, new merchants nothing else recognized go to Claude (names and amounts only).
+    if report.ok && crate::secrets::get("anthropic_api_key").is_some() {
+        if let Err(e) = run_ai(app).await {
+            report.messages.push(format!("AI categorization skipped: {e}"));
+        }
+    }
     if report.ok && !history_loaded {
         // Only now is the full first-sync history in place; until then, retry it every time.
         let _ = db::set_meta(&state.db.lock().unwrap(), "history_loaded", "1");
@@ -175,4 +181,22 @@ pub fn start_background(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(wait)).await;
         }
     });
+}
+
+static AI_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Send merchants still in Other to Claude, remember the answers, and re-sort transactions.
+pub async fn run_ai(app: &AppHandle) -> Result<crate::AiRun, crate::ai::AiError> {
+    let _guard = AI_LOCK.lock().await;
+    let key = crate::secrets::get("anthropic_api_key").ok_or(crate::ai::AiError::NoKey)?;
+    let state = app.state::<AppState>();
+    let pending = db::ai_pending(&state.db.lock().unwrap()).map_err(|e| crate::ai::AiError::Parse(e.to_string()))?;
+    let mut changed = 0;
+    for chunk in pending.chunks(crate::ai::BATCH) {
+        let answers = crate::ai::categorize(&key, chunk).await?;
+        let mut c = state.db.lock().unwrap();
+        db::save_ai(&mut c, chunk, &answers, chrono::Utc::now().timestamp()).map_err(|e| crate::ai::AiError::Parse(e.to_string()))?;
+        changed += db::recategorize_auto(&mut c).unwrap_or(0);
+    }
+    Ok(crate::AiRun { merchants: pending.len(), changed })
 }

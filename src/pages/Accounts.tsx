@@ -1,3 +1,4 @@
+import { AiCard } from "../components/AiCategorize";
 import { useEffect, useState } from "react";
 import { Avatar, Card } from "../components/ui";
 import { useStore } from "../data/store";
@@ -33,6 +34,9 @@ export function Accounts() {
           </Card>
         );
       })}
+      <Card title="AI categorization">
+        <AiCard />
+      </Card>
       <Card title="Coming next">
         <ul className="conn-list">
           <KeyConnection id="snaptrade_consumer_key" name="SnapTrade" what="Robinhood holdings" hint="Paste your SnapTrade Personal consumer key" />

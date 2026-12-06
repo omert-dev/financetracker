@@ -36,6 +36,8 @@ interface Store {
   investmentsValue: number;
   lastTick: number;
   sync: SyncState;
+  /** Re-read everything from the local database. */
+  refresh: () => Promise<void>;
   syncNow: () => Promise<void>;
   connectSimplefin: (token: string) => Promise<SyncReport>;
   disconnectSimplefin: (deleteData: boolean) => Promise<void>;
@@ -140,6 +142,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const common = {
       ready,
       sync,
+      refresh: reload,
       syncNow: async () => {
         if (!isTauri) return;
         setSync((s) => ({ ...s, syncing: true }));

@@ -52,7 +52,8 @@ Shortcuts: `Ctrl+1` … `Ctrl+6` switch pages.
 - ✅ Each transaction shows why it got its category (your choice, your rule, card category code, or keyword); your rules are listed and deletable
 - ✅ Recurring detection by merchant + amount + ~monthly spacing, with "mark as recurring" / "not recurring" overrides
 - ⏳ SnapTrade sync (Robinhood holdings, if SimpleFIN doesn't cover them)
-- ⏳ Optional AI categorization for merchants the rules can't identify
+- ✅ Exclude transactions (or a whole merchant) from spending and budgets; searchable category picker; bulk-sort Other by merchant
+- ✅ Optional AI categorization: with your Anthropic API key saved (Accounts → AI categorization), merchants the rules can't identify are sent to Claude, as the cleaned merchant name and a typical amount only. Each merchant is asked once; your own choices always win
 
 ## Tests
 

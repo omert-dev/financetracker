@@ -25,6 +25,7 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
          CREATE INDEX IF NOT EXISTS tx_date ON transactions(date);
          CREATE INDEX IF NOT EXISTS tx_account ON transactions(account_id, date);
          CREATE TABLE IF NOT EXISTS category_rules (merchant_key TEXT PRIMARY KEY, category TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS ai_categories (merchant_key TEXT PRIMARY KEY, category TEXT NOT NULL, asked_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS balance_snapshots (
            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, date TEXT NOT NULL, balance REAL NOT NULL,
            PRIMARY KEY (account_id, date));
@@ -567,6 +568,10 @@ pub fn recategorize_auto(c: &mut Connection) -> rusqlite::Result<usize> {
     }
     let rules: HashMap<String, String> =
         t.prepare("SELECT merchant_key, category FROM category_rules")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let ai: HashMap<String, String> = t
+        .prepare("SELECT merchant_key, category FROM ai_categories WHERE category <> 'other'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     let rows: Vec<(String, String, String, Option<String>, f64, String)> = t
         .prepare("SELECT id, merchant, description, mcc, amount, category FROM transactions WHERE category_locked=0")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
@@ -578,7 +583,11 @@ pub fn recategorize_auto(c: &mut Connection) -> rusqlite::Result<usize> {
             Some(c) => (c.clone(), "rule".to_string()),
             None => {
                 let (c, s) = guess_with_reason(&format!("{merchant} {description}"), mcc.as_deref(), amount);
-                (c.to_string(), s)
+                match ai.get(&merchant_key(&merchant)) {
+                    // Claude only fills in what the built-in rules couldn't identify.
+                    Some(a) if s == "default" => (a.clone(), "ai".to_string()),
+                    _ => (c.to_string(), s),
+                }
             }
         };
         if cat != old || merchant != raw_merchant {
@@ -749,6 +758,34 @@ mod tests {
     }
 
     #[test]
+    fn ai_answers_only_fill_in_what_rules_could_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        c.execute_batch(
+            "INSERT INTO accounts (id, provider, institution, name, kind, balance, balance_date, updated_at) VALUES ('x','simplefin','Bank','Checking','checking',0,0,0);
+             INSERT INTO transactions (id, account_id, date, merchant, description, amount, category, pending, reviewed, category_source)
+             VALUES ('a','x','2026-12-01','Zeppelin Noodle Co','',-14.0,'other',0,1,'default'),
+                    ('b','x','2026-12-02','Zeppelin Noodle Co','',-16.0,'other',0,1,'default'),
+                    ('c','x','2026-12-02','Mystery Llc','',-9.0,'other',0,1,'default'),
+                    ('d','x','2026-12-03','Netflix','',-15.0,'subscriptions',0,1,'keyword:netflix');",
+        )
+        .unwrap();
+        let pending = ai_pending(&c).unwrap();
+        assert_eq!(pending.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["zeppelin noodle", "mystery llc"]);
+        assert_eq!(pending[0].amount, 16.0);
+        let answers = HashMap::from([("zeppelin noodle".to_string(), "dining".to_string())]);
+        save_ai(&mut c, &pending, &answers, 0).unwrap();
+        recategorize_auto(&mut c).unwrap();
+        let cat = |c: &Connection, id: &str| c.query_row("SELECT category, category_source FROM transactions WHERE id=?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        assert_eq!(cat(&c, "a"), ("dining".into(), "ai".into()));
+        assert_eq!(cat(&c, "c"), ("other".into(), "default".into()));
+        assert_eq!(cat(&c, "d").1, "keyword:netflix");
+        assert!(ai_pending(&c).unwrap().is_empty(), "asked merchants are never sent twice");
+        clear_ai(&mut c).unwrap();
+        assert_eq!(cat(&c, "a"), ("other".into(), "default".into()));
+    }
+
+    #[test]
     fn excluding_a_merchant_covers_past_and_future_transactions() {
         let dir = tempfile::tempdir().unwrap();
         let mut c = open(&dir.path().join("t.db")).unwrap();
@@ -769,4 +806,66 @@ mod tests {
         assert_eq!(infer_kind("Robinhood Individual", 10.0, false), "brokerage");
         assert_eq!(infer_kind("Total Checking", 10.0, false), "checking");
     }
+}
+
+/// Merchants still in Other that Claude hasn't been asked about, biggest spend first.
+/// Only spending (money out) is sent; your own categories and rules are never overridden.
+pub fn ai_pending(c: &Connection) -> rusqlite::Result<Vec<crate::ai::Merchant>> {
+    let rows: Vec<(String, f64)> = c
+        .prepare("SELECT merchant, amount FROM transactions WHERE category_source='default' AND category_locked=0 AND amount<0 ORDER BY date DESC")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let asked: std::collections::HashSet<String> =
+        c.prepare("SELECT merchant_key FROM ai_categories")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let ruled: std::collections::HashSet<String> =
+        c.prepare("SELECT merchant_key FROM category_rules")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut by: HashMap<String, (String, Vec<f64>)> = HashMap::new();
+    let mut order: Vec<String> = vec![];
+    for (m, amt) in rows {
+        let k = merchant_key(&m);
+        if k.is_empty() || asked.contains(&k) || ruled.contains(&k) {
+            continue;
+        }
+        let e = by.entry(k.clone()).or_insert_with(|| {
+            order.push(k.clone());
+            (m.clone(), vec![])
+        });
+        e.1.push(-amt);
+    }
+    let mut out: Vec<crate::ai::Merchant> = order
+        .into_iter()
+        .map(|k| {
+            let (name, mut amts) = by.remove(&k).unwrap();
+            amts.sort_by(|a, b| a.total_cmp(b));
+            crate::ai::Merchant { key: k, name, amount: amts[amts.len() / 2] }
+        })
+        .collect();
+    out.sort_by(|a, b| b.amount.total_cmp(&a.amount));
+    Ok(out)
+}
+
+/// Remember Claude's answers. Merchants it skipped are stored as "other" so they aren't sent again.
+pub fn save_ai(c: &mut Connection, asked: &[crate::ai::Merchant], answers: &HashMap<String, String>, now: i64) -> rusqlite::Result<()> {
+    let t = c.transaction()?;
+    for m in asked {
+        let cat = answers.get(&m.key).map(String::as_str).unwrap_or("other");
+        t.execute(
+            "INSERT OR REPLACE INTO ai_categories (merchant_key, category, asked_at) VALUES (?1, ?2, ?3)",
+            params![m.key, cat, now],
+        )?;
+    }
+    t.commit()
+}
+
+/// Forget every AI answer and put those transactions back through the built-in rules.
+pub fn clear_ai(c: &mut Connection) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM ai_categories", [])?;
+    c.execute("UPDATE transactions SET category='other', category_source='default' WHERE category_source='ai' AND category_locked=0", [])?;
+    recategorize_auto(c).map(|_| ())
+}
+
+pub fn ai_counts(c: &Connection) -> rusqlite::Result<(usize, usize)> {
+    let pending = ai_pending(c)?.len();
+    let done: i64 = c.query_row("SELECT COUNT(*) FROM transactions WHERE category_source='ai'", [], |r| r.get(0))?;
+    Ok((pending, done as usize))
 }

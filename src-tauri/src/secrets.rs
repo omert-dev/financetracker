@@ -6,8 +6,8 @@ use keyring::Entry;
 const SERVICE: &str = "com.ledger.app";
 /// Keys the UI may write directly. The SimpleFIN access URL is not here: it is only
 /// written by `connect_simplefin`, after the token has been claimed and verified.
-const UI_WRITABLE: &[&str] = &["snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token"];
-const ALL: &[&str] = &["simplefin_access_url", "snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token"];
+const UI_WRITABLE: &[&str] = &["snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token", "anthropic_api_key"];
+const ALL: &[&str] = &["simplefin_access_url", "snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token", "anthropic_api_key"];
 
 fn entry(name: &str) -> Result<Entry, String> {
     if !ALL.contains(&name) {

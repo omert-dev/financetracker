@@ -34,6 +34,9 @@ export const api = {
   markReviewed: (ids: string[]) => invoke<void>("mark_reviewed", { ids }),
   setAccountKind: (id: string, kind: Account["kind"]) => invoke<void>("set_account_kind", { id, kind }),
   setSetting: (key: string, value: string | null) => invoke<void>("set_setting", { key, value }),
+  aiStatus: () => invoke<AiStatus>("ai_status"),
+  aiCategorize: () => invoke<{ merchants: number; changed: number }>("ai_categorize"),
+  aiClear: () => invoke<void>("ai_clear"),
   setExcluded: (ids: string[], excluded: boolean, wholeMerchant: boolean) => invoke<number>("set_excluded", { ids, excluded, wholeMerchant }),
   deleteRule: (merchantKey: string) => invoke<void>("delete_rule", { merchantKey }),
   setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => invoke<void>("set_account_flags", { id, excluded, inverted }),
@@ -46,6 +49,14 @@ export const api = {
     };
   },
 };
+
+export interface AiStatus {
+  hasKey: boolean;
+  /** Merchants still in Other that Claude hasn't seen. */
+  pending: number;
+  /** Transactions currently categorized by Claude. */
+  categorized: number;
+}
 
 export const secrets = {
   set: (name: string, value: string) => invoke<void>("set_secret", { name, value }),

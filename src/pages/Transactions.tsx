@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Avatar, Card, Segmented } from "../components/ui";
 import { categoryById } from "../data/categories";
+import { AiSortButton } from "../components/AiCategorize";
 import { CategoryChip } from "../components/CategoryPicker";
 import { useStore } from "../data/store";
 import type { CategoryId, Transaction } from "../data/types";
@@ -92,7 +93,8 @@ export function Transactions() {
       )}
 
       {filter === "Uncategorized" && otherMerchants.length > 0 && (
-        <Card title="Sort by merchant" action={<span className="muted small">Picking a category moves every transaction from that merchant, now and later.</span>} className="flush">
+        <Card title="Sort by merchant" action={<AiSortButton />} className="flush">
+          <p className="footnote pad">Picking a category moves every transaction from that merchant, now and later.</p>
           <ul className="merchant-fix">
             {otherMerchants.slice(0, 25).map((m) => (
               <li key={m.id}>
@@ -207,6 +209,7 @@ export function Transactions() {
 function whyText(t: Transaction) {
   const src = t.categorySource ?? "";
   if (src === "you") return <>You chose this category.</>;
+  if (src === "ai") return <>Claude sorted <b>{t.merchant}</b> from its name. Pick a different category above to override it.</>;
   if (src === "rule") return <>Your saved rule for <b>{t.merchant}</b>.</>;
   if (src.startsWith("mcc:")) return <>Your bank tagged this merchant as <b>{mccName(src.slice(4))}</b> (card category code {src.slice(4)}).</>;
   if (src.startsWith("keyword:")) return <>The merchant name contains <b>“{src.slice(8)}”</b>.</>;

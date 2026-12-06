@@ -416,3 +416,7 @@ select.move:hover { color: var(--accent); }
 .avg-btn:disabled { cursor: default; }
 .avg-edit { display: inline-flex; align-items: center; }
 .avg-edit input { width: 90px; text-align: right; background: var(--surface-2); border: 1px solid var(--accent); border-radius: 8px; padding: 4px 8px; color: var(--text); font: inherit; }
+.ai-card { display: flex; flex-direction: column; gap: 12px; }
+.ai-card p { margin: 0; line-height: 1.5; }
+.ai-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ai-actions, .ai-inline { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
