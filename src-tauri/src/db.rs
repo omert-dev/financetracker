@@ -1,6 +1,6 @@
 //! Local SQLite store. One file in the app's data folder; nothing leaves this machine.
 
-use crate::categorize::{clean_merchant, guess, merchant_key};
+use crate::categorize::{clean_merchant, guess_with_reason, merchant_key};
 use crate::simplefin::{num, AccountSet};
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -31,12 +31,19 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS holdings (
            id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
            symbol TEXT NOT NULL, name TEXT NOT NULL, shares REAL NOT NULL, market_value REAL NOT NULL, cost_basis REAL);
-         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS quotes (
+           symbol TEXT PRIMARY KEY, yahoo TEXT, price REAL, prev_close REAL, as_of INTEGER,
+           history_date TEXT, missing INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS price_history (
+           symbol TEXT NOT NULL, date TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY (symbol, date));",
     )?;
     // Columns added after the first release. ALTER fails harmlessly if they already exist.
     for col in ["excluded INTEGER NOT NULL DEFAULT 0", "inverted INTEGER NOT NULL DEFAULT 0"] {
         let _ = c.execute(&format!("ALTER TABLE accounts ADD COLUMN {col}"), []);
     }
+    let _ = c.execute("ALTER TABLE transactions ADD COLUMN category_source TEXT", []);
+    c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])?;
     Ok(c)
 }
 
@@ -107,16 +114,16 @@ pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str,
             let merchant = clean_merchant(t.payee.as_deref(), &t.description);
             let amount = num(&t.amount);
             let text = format!("{} {} {}", merchant, t.description, t.memo.clone().unwrap_or_default());
-            let category = rules
-                .get(&merchant_key(&merchant))
-                .map(String::as_str)
-                .unwrap_or_else(|| guess(&text, t.mcc.as_deref(), amount));
+            let (category, source) = match rules.get(&merchant_key(&merchant)) {
+                Some(c) => (c.as_str(), "rule".to_string()),
+                None => guess_with_reason(&text, t.mcc.as_deref(), amount),
+            };
             let pending = t.pending || t.posted == 0;
             let inserted = tx.execute(
-                "INSERT INTO transactions (id, account_id, date, merchant, description, amount, mcc, category, pending, reviewed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO transactions (id, account_id, date, merchant, description, amount, mcc, category, pending, reviewed, category_source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO NOTHING",
-                params![tid, id, date, merchant, t.description, amount, t.mcc, category, pending, date < review_cutoff],
+                params![tid, id, date, merchant, t.description, amount, t.mcc, category, pending, date < review_cutoff, source],
             )?;
             if inserted == 1 {
                 new_count += 1;
@@ -138,7 +145,8 @@ pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str,
                     h.description.clone().unwrap_or_else(|| symbol.clone()),
                     h.shares.as_deref().map(num).unwrap_or(0.0),
                     h.market_value.as_deref().map(num).unwrap_or(0.0),
-                    h.cost_basis.as_deref().map(num)
+                    // Some banks report 0 when they don't know the cost basis.
+                    h.cost_basis.as_deref().map(num).filter(|v| *v > 0.0)
                 ],
             )?;
         }
@@ -176,18 +184,27 @@ pub struct TxOut {
     category: String,
     reviewed: bool,
     pending: bool,
+    mcc: Option<String>,
+    /// Why it has this category: "you", "rule", "mcc:5411", "keyword:netflix", "money-in", "default".
+    category_source: Option<String>,
+    description: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HoldingOut {
+    account_id: String,
     symbol: String,
     name: String,
     quantity: f64,
-    cost_basis: f64,
+    /// Total paid; None when the broker doesn't report it.
+    cost_basis: Option<f64>,
     price: f64,
     prev_close: f64,
     kind: String,
+    /// True when `price` comes from the market feed rather than the last bank sync.
+    live: bool,
+    price_as_of: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -204,46 +221,105 @@ pub struct Snapshot {
     holdings: Vec<HoldingOut>,
     net_worth_history: Vec<PointOut>,
     last_sync: Option<i64>,
+    /// Daily closes for each held symbol over the last year (oldest first).
+    price_history: HashMap<String, Vec<PointOut>>,
+    /// Your settings: "budget:<category>" → dollars, "recurring:<merchant key>" → "yes"/"no".
+    settings: HashMap<String, String>,
+    /// Merchant → category rules you've created by recategorizing.
+    rules: Vec<RuleOut>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleOut {
+    merchant_key: String,
+    category: String,
+    matches: i64,
 }
 
 pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> {
+    let rows: Vec<(HoldingOut, f64)> = c
+        .prepare(
+            "SELECT h.account_id, h.symbol, h.name, h.shares, h.market_value, h.cost_basis, a.kind, q.price, q.prev_close, q.as_of
+             FROM holdings h JOIN accounts a ON a.id=h.account_id LEFT JOIN quotes q ON q.symbol=h.symbol AND q.missing=0
+             ORDER BY h.market_value DESC",
+        )?
+        .query_map([], |r| {
+            let shares: f64 = r.get(3)?;
+            let value: f64 = r.get(4)?;
+            let synced_price = if shares > 0.0 { value / shares } else { 0.0 };
+            let kind: String = r.get(6)?;
+            let live_price: Option<f64> = r.get(7)?;
+            let price = live_price.unwrap_or(synced_price);
+            Ok((HoldingOut {
+                account_id: r.get(0)?, symbol: r.get(1)?, name: r.get(2)?, quantity: shares,
+                cost_basis: r.get(5)?,
+                price,
+                prev_close: r.get::<_, Option<f64>>(8)?.unwrap_or(price),
+                kind: if kind == "crypto" { "crypto".into() } else { "stock".into() },
+                live: live_price.is_some(),
+                price_as_of: r.get(9)?,
+            }, value))
+        })?
+        .collect::<Result<_, _>>()?;
+    // Investment balances move with live prices: balance + Σ (shares × live price − synced value).
+    let mut live_delta: HashMap<String, f64> = HashMap::new();
+    for (h, synced_value) in &rows {
+        if h.live {
+            *live_delta.entry(h.account_id.clone()).or_default() += h.quantity * h.price - synced_value;
+        }
+    }
+    let holdings: Vec<HoldingOut> = rows.into_iter().map(|(h, _)| h).collect();
+    let mut price_history: HashMap<String, Vec<PointOut>> = HashMap::new();
+    {
+        let since = (today - chrono::Duration::days(370)).format("%Y-%m-%d").to_string();
+        let mut st = c.prepare("SELECT p.symbol, p.date, p.close FROM price_history p WHERE p.symbol IN (SELECT symbol FROM holdings) AND p.date >= ?1 ORDER BY p.date")?;
+        let rows = st.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?)))?;
+        for row in rows {
+            let (sym, date, value) = row?;
+            price_history.entry(sym).or_default().push(PointOut { date, value });
+        }
+    }
     let accounts: Vec<AccountOut> = c
         .prepare("SELECT id, name, institution, kind, balance, updated_at, available, excluded, inverted FROM accounts ORDER BY institution, name")?
         .query_map([], |r| {
             let inverted: bool = r.get(8)?;
             let sign = if inverted { -1.0 } else { 1.0 };
+            let id: String = r.get(0)?;
+            let delta = live_delta.get(&id).copied().unwrap_or(0.0);
             Ok(AccountOut {
-                id: r.get(0)?, name: r.get(1)?, institution: r.get(2)?, kind: r.get(3)?,
-                balance: sign * r.get::<_, f64>(4)?,
+                name: r.get(1)?, institution: r.get(2)?, kind: r.get(3)?,
+                balance: sign * r.get::<_, f64>(4)? + delta,
+                id,
                 updated_at: local_date(r.get(5)?),
                 available: r.get(6)?, excluded: r.get(7)?, inverted,
             })
         })?
         .collect::<Result<_, _>>()?;
     let transactions: Vec<TxOut> = c
-        .prepare("SELECT id, account_id, date, merchant, amount, category, reviewed, pending FROM transactions ORDER BY date DESC, id")?
+        .prepare("SELECT id, account_id, date, merchant, amount, category, reviewed, pending, mcc, category_source, description FROM transactions ORDER BY date DESC, id")?
         .query_map([], |r| {
-            Ok(TxOut { id: r.get(0)?, account_id: r.get(1)?, date: r.get(2)?, merchant: r.get(3)?, amount: r.get(4)?, category: r.get(5)?, reviewed: r.get(6)?, pending: r.get(7)? })
-        })?
-        .collect::<Result<_, _>>()?;
-    let holdings: Vec<HoldingOut> = c
-        .prepare("SELECT h.symbol, h.name, h.shares, h.market_value, h.cost_basis, a.kind FROM holdings h JOIN accounts a ON a.id=h.account_id ORDER BY h.market_value DESC")?
-        .query_map([], |r| {
-            let shares: f64 = r.get(2)?;
-            let value: f64 = r.get(3)?;
-            let price = if shares > 0.0 { value / shares } else { 0.0 };
-            let kind: String = r.get(5)?;
-            Ok(HoldingOut {
-                symbol: r.get(0)?, name: r.get(1)?, quantity: shares,
-                cost_basis: r.get::<_, Option<f64>>(4)?.unwrap_or(value),
-                price, prev_close: price,
-                kind: if kind == "crypto" { "crypto".into() } else { "stock".into() },
+            Ok(TxOut {
+                id: r.get(0)?, account_id: r.get(1)?, date: r.get(2)?, merchant: r.get(3)?, amount: r.get(4)?, category: r.get(5)?,
+                reviewed: r.get(6)?, pending: r.get(7)?, mcc: r.get(8)?, category_source: r.get(9)?, description: r.get(10)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     let last_sync = c.query_row("SELECT value FROM meta WHERE key='last_sync'", [], |r| r.get::<_, String>(0)).optional()?.and_then(|s| s.parse().ok());
     let net_worth_history = net_worth_history(c, today, 365)?;
-    Ok(Snapshot { accounts, transactions, holdings, net_worth_history, last_sync })
+    let settings: HashMap<String, String> =
+        c.prepare("SELECT key, value FROM settings")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let rules: Vec<RuleOut> = {
+        let raw: Vec<(String, String)> =
+            c.prepare("SELECT merchant_key, category FROM category_rules ORDER BY merchant_key")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        raw.into_iter()
+            .map(|(k, cat)| {
+                let matches = transactions.iter().filter(|t| merchant_key(&t.merchant) == k).count() as i64;
+                RuleOut { merchant_key: k, category: cat, matches }
+            })
+            .collect()
+    };
+    Ok(Snapshot { accounts, transactions, holdings, net_worth_history, last_sync, price_history, settings, rules })
 }
 
 /// Daily net worth. Cash and card balances are rebuilt backwards from transactions
@@ -304,13 +380,61 @@ pub fn net_worth_history(c: &Connection, today: NaiveDate, days: i64) -> rusqlit
         .collect())
 }
 
+// ───────── Prices ─────────
+
+/// Every held symbol, whether it's crypto, and what we know about fetching it.
+pub struct PriceTarget {
+    pub symbol: String,
+    pub is_crypto: bool,
+    pub yahoo: Option<String>,
+    pub history_date: Option<String>,
+    pub missing: bool,
+}
+
+pub fn price_targets(c: &Connection) -> rusqlite::Result<Vec<PriceTarget>> {
+    c.prepare(
+        "SELECT h.symbol, MAX(a.kind='crypto'), q.yahoo, q.history_date, COALESCE(q.missing, 0)
+         FROM holdings h JOIN accounts a ON a.id=h.account_id LEFT JOIN quotes q ON q.symbol=h.symbol
+         GROUP BY h.symbol",
+    )?
+    .query_map([], |r| Ok(PriceTarget { symbol: r.get(0)?, is_crypto: r.get(1)?, yahoo: r.get(2)?, history_date: r.get(3)?, missing: r.get(4)? }))?
+    .collect()
+}
+
+pub fn save_chart(c: &mut Connection, symbol: &str, yahoo: &str, chart: &crate::prices::Chart, full_history_on: Option<&str>) -> rusqlite::Result<()> {
+    let t = c.transaction()?;
+    t.execute(
+        "INSERT INTO quotes (symbol, yahoo, price, prev_close, as_of, history_date, missing) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+         ON CONFLICT(symbol) DO UPDATE SET yahoo=?2, price=?3, prev_close=?4, as_of=?5,
+           history_date=COALESCE(?6, history_date), missing=0",
+        params![symbol, yahoo, chart.price, chart.prev_close, chart.as_of, full_history_on],
+    )?;
+    {
+        let mut st = t.prepare("INSERT OR REPLACE INTO price_history (symbol, date, close) VALUES (?1, ?2, ?3)")?;
+        for (d, v) in &chart.closes {
+            st.execute(params![symbol, d.format("%Y-%m-%d").to_string(), v])?;
+        }
+    }
+    t.commit()
+}
+
+/// No price source knows this symbol (e.g. a money-market sweep); stop asking for a day.
+pub fn mark_missing(c: &Connection, symbol: &str, today: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO quotes (symbol, missing, history_date) VALUES (?1, 1, ?2)
+         ON CONFLICT(symbol) DO UPDATE SET missing=1, history_date=?2",
+        params![symbol, today],
+    )?;
+    Ok(())
+}
+
 // ───────── Writes from the UI ─────────
 
 /// Recategorize one transaction and remember it for the merchant (unless the user opts out).
 /// Returns how many other transactions changed.
 pub fn set_category(c: &mut Connection, tx_id: &str, category: &str, remember: bool) -> rusqlite::Result<usize> {
     let t = c.transaction()?;
-    t.execute("UPDATE transactions SET category=?2, category_locked=1, reviewed=1 WHERE id=?1", params![tx_id, category])?;
+    t.execute("UPDATE transactions SET category=?2, category_locked=1, reviewed=1, category_source='you' WHERE id=?1", params![tx_id, category])?;
     let mut others = 0;
     if remember {
         let merchant: Option<String> = t.query_row("SELECT merchant FROM transactions WHERE id=?1", [tx_id], |r| r.get(0)).optional()?;
@@ -322,7 +446,7 @@ pub fn set_category(c: &mut Connection, tx_id: &str, category: &str, remember: b
                     t.prepare("SELECT id, merchant FROM transactions WHERE category_locked=0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
                 for (id, m) in ids {
                     if merchant_key(&m) == key {
-                        others += t.execute("UPDATE transactions SET category=?2 WHERE id=?1", params![id, category])?;
+                        others += t.execute("UPDATE transactions SET category=?2, category_source='rule' WHERE id=?1", params![id, category])?;
                     }
                 }
             }
@@ -330,6 +454,20 @@ pub fn set_category(c: &mut Connection, tx_id: &str, category: &str, remember: b
     }
     t.commit()?;
     Ok(others)
+}
+
+/// Budgets and recurring overrides. Keys are checked by the command layer.
+pub fn set_setting(c: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value {
+        Some(v) => c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, v])?,
+        None => c.execute("DELETE FROM settings WHERE key=?1", [key])?,
+    };
+    Ok(())
+}
+
+pub fn delete_rule(c: &Connection, merchant_key: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM category_rules WHERE merchant_key=?1", [merchant_key])?;
+    Ok(())
 }
 
 pub fn mark_reviewed(c: &Connection, ids: &[String]) -> rusqlite::Result<()> {

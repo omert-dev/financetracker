@@ -44,13 +44,24 @@ export interface Transaction {
   reviewed: boolean;
   pending?: boolean;
   recurring?: boolean;
+  /** Merchant category code from the card network (e.g. 5411 = grocery stores). */
+  mcc?: string | null;
+  /** Why it has this category: "you", "rule", "mcc:5411", "keyword:netflix", "money-in", "default". */
+  categorySource?: string | null;
+  /** Raw bank description. */
+  description?: string;
 }
 
 export interface Holding {
+  accountId: string;
   symbol: string;
   name: string;
   quantity: number;
-  costBasis: number; // total, dollars
+  /** Total paid, dollars. null when the broker doesn't report it. */
+  costBasis: number | null;
+  /** Price comes from the market feed (false = last bank sync). */
+  live?: boolean;
+  priceAsOf?: number | null;
   price: number; // latest
   prevClose: number;
   kind: "stock" | "etf" | "crypto";
@@ -59,4 +70,10 @@ export interface Holding {
 export interface NetWorthPoint {
   date: string; // YYYY-MM-DD
   value: number;
+}
+
+export interface CategoryRule {
+  merchantKey: string;
+  category: CategoryId;
+  matches: number;
 }

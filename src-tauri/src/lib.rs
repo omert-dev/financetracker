@@ -1,5 +1,6 @@
 mod categorize;
 mod db;
+mod prices;
 mod secrets;
 mod simplefin;
 mod sync;
@@ -33,7 +34,9 @@ async fn connect_simplefin(app: AppHandle, token: String) -> CmdResult<SyncRepor
     // Check it works before saving, so a bad URL never lands in the keychain.
     simplefin::fetch_accounts(&access, chrono::Utc::now().timestamp() - 86400, None).await.map_err(|e| e.to_string())?;
     secrets::store(SIMPLEFIN_KEY, &access)?;
-    Ok(sync::run(&app, true).await)
+    let r = sync::run(&app, true).await;
+    sync::refresh_prices(&app).await;
+    Ok(r)
 }
 
 #[tauri::command]
@@ -47,7 +50,9 @@ fn disconnect_simplefin(state: State<AppState>, delete_data: bool) -> CmdResult<
 
 #[tauri::command]
 async fn sync_now(app: AppHandle) -> SyncReport {
-    sync::run(&app, true).await
+    let r = sync::run(&app, true).await;
+    sync::refresh_prices(&app).await;
+    r
 }
 
 #[tauri::command]
@@ -71,6 +76,28 @@ fn set_account_kind(state: State<AppState>, id: String, kind: String) -> CmdResu
     db::set_account_kind(&state.db.lock().unwrap(), &id, &kind).map_err(|e| e.to_string())
 }
 
+/// `budget:<category>` (a dollar amount; "none" = no budget) or `recurring:<merchant>` ("yes"/"no").
+/// `value: null` restores the default.
+#[tauri::command]
+fn set_setting(state: State<AppState>, key: String, value: Option<String>) -> CmdResult<()> {
+    let ok = if let Some(cat) = key.strip_prefix("budget:") {
+        CATEGORIES.contains(&cat) && value.as_deref().is_none_or(|v| v == "none" || v.parse::<f64>().is_ok_and(|n| n >= 0.0 && n < 1e9))
+    } else if let Some(m) = key.strip_prefix("recurring:") {
+        !m.is_empty() && m.len() < 200 && value.as_deref().is_none_or(|v| v == "yes" || v == "no")
+    } else {
+        false
+    };
+    if !ok {
+        return Err("invalid setting".into());
+    }
+    db::set_setting(&state.db.lock().unwrap(), &key, value.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_rule(state: State<AppState>, merchant_key: String) -> CmdResult<()> {
+    db::delete_rule(&state.db.lock().unwrap(), &merchant_key).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn set_account_flags(state: State<AppState>, id: String, excluded: bool, inverted: bool) -> CmdResult<()> {
     db::set_account_flags(&state.db.lock().unwrap(), &id, excluded, inverted).map_err(|e| e.to_string())
@@ -82,7 +109,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("ledger.db"))?;
-            app.manage(AppState { db: std::sync::Mutex::new(conn), syncing: tokio::sync::Mutex::new(()) });
+            app.manage(AppState { db: std::sync::Mutex::new(conn), syncing: tokio::sync::Mutex::new(()), pricing: tokio::sync::Mutex::new(()) });
             sync::start_background(app.handle().clone());
             Ok(())
         })
@@ -98,7 +125,9 @@ pub fn run() {
             set_category,
             mark_reviewed,
             set_account_kind,
-            set_account_flags
+            set_account_flags,
+            set_setting,
+            delete_rule
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ledger");
@@ -132,6 +161,15 @@ mod live_tests {
         assert_eq!(again.new_transactions, 0, "second sync must not duplicate");
         let r = db::SyncResult { new_transactions: r1.new_transactions + r2.new_transactions, warnings: vec![] };
         let set = newer;
+
+        // Prices for every holding, the same way the background loop does it.
+        let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+        for t in db::price_targets(&c).unwrap() {
+            let y = prices::candidates(&t.symbol, t.is_crypto).remove(0);
+            let chart = prices::fetch(&y, "1y").await.unwrap().expect("Yahoo knows the demo holding");
+            assert!(chart.closes.len() > 200 && chart.prev_close.is_some());
+            db::save_chart(&mut c, &t.symbol, &y, &chart, Some(&today)).unwrap();
+        }
 
         let snap = db::snapshot(&c, chrono::Local::now().date_naive()).unwrap();
         let json = serde_json::to_string_pretty(&snap).unwrap();

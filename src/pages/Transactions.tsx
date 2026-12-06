@@ -4,11 +4,13 @@ import { categories, categoryById } from "../data/categories";
 import { useStore } from "../data/store";
 import type { CategoryId, Transaction } from "../data/types";
 import { dayLabel, money, shortDate, signedMoney } from "../lib/format";
+import { mccName } from "../lib/mcc";
+import { detectRecurring, merchantKey } from "../lib/recurring";
 
 type Filter = "All" | "To review" | "Income" | "Recurring";
 
 export function Transactions() {
-  const { transactions, accounts, recategorize, markReviewed } = useStore();
+  const { transactions, accounts, recategorize, markReviewed, recurringOverrides, setRecurring } = useStore();
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("All");
   const [selected, setSelected] = useState<string | null>(null);
@@ -41,6 +43,7 @@ export function Transactions() {
   }, [filtered]);
 
   const sel = transactions.find((t) => t.id === selected) ?? null;
+  const recurringKeys = useMemo(() => new Set(detectRecurring(transactions, recurringOverrides).map((r) => r.key)), [transactions, recurringOverrides]);
 
   return (
     <div className={`page with-drawer ${sel ? "open" : ""}`}>
@@ -92,6 +95,7 @@ export function Transactions() {
             <dt>Status</dt><dd>{sel.pending ? "Pending" : sel.reviewed ? "Reviewed" : "Needs review"}</dd>
           </dl>
           <div className="eyebrow">Category</div>
+          <div className="why">{whyText(sel)}</div>
           <div className="cat-grid">
             {categories.map((c) => (
               <button key={c.id} className={c.id === sel.category ? "on" : ""} onClick={() => pick(sel.id, sel.merchant, c.id as CategoryId)}>
@@ -103,10 +107,30 @@ export function Transactions() {
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
             Always use this for {sel.merchant}
           </label>
+          {sel.amount < 0 && (
+            <label className="check">
+              <input type="checkbox" checked={recurringKeys.has(merchantKey(sel.merchant))}
+                onChange={(e) => setRecurring(merchantKey(sel.merchant), e.target.checked ? true : false)} />
+              Recurring charge (show on the Recurring page)
+            </label>
+          )}
+          {sel.description && sel.description !== sel.merchant && <div className="muted small">Bank description: {sel.description}</div>}
           {!sel.reviewed && <button className="primary" onClick={() => markReviewed([sel.id])}>Mark reviewed</button>}
         </aside>
       )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
+}
+
+/** Plain-English reason for a transaction's category. */
+function whyText(t: Transaction) {
+  const src = t.categorySource ?? "";
+  if (src === "you") return <>You chose this category.</>;
+  if (src === "rule") return <>Your saved rule for <b>{t.merchant}</b>.</>;
+  if (src.startsWith("mcc:")) return <>Your bank tagged this merchant as <b>{mccName(src.slice(4))}</b> (card category code {src.slice(4)}).</>;
+  if (src.startsWith("keyword:")) return <>The merchant name contains <b>“{src.slice(8)}”</b>.</>;
+  if (src === "money-in") return <>Money coming in is counted as income unless it looks like a transfer.</>;
+  if (src === "default") return <>Nothing identified this merchant, so it's in Other. Pick the right category below and the app will remember it.</>;
+  return <>Demo data.</>;
 }

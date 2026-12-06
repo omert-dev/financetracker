@@ -21,17 +21,40 @@ export const accounts: Account[] = [
   { id: "amex", name: "Gold Card", institution: "American Express", kind: "credit", balance: -1284.55, mask: "1007", updatedAt: iso(TODAY) },
   { id: "csr", name: "Sapphire Preferred", institution: "Chase", kind: "credit", balance: -412.9, mask: "3392", updatedAt: iso(TODAY) },
   { id: "rh", name: "Individual", institution: "Robinhood", kind: "brokerage", balance: 0, updatedAt: iso(TODAY) },
+  { id: "roth", name: "Roth IRA", institution: "Robinhood", kind: "brokerage", balance: 0, updatedAt: iso(TODAY) },
   { id: "rhc", name: "Crypto", institution: "Robinhood", kind: "crypto", balance: 0, updatedAt: iso(TODAY) },
 ];
 
 export const holdings: Holding[] = [
-  { symbol: "VOO", name: "Vanguard S&P 500 ETF", quantity: 24.5, costBasis: 10120, price: 562.4, prevClose: 558.9, kind: "etf" },
-  { symbol: "AAPL", name: "Apple", quantity: 30, costBasis: 4890, price: 238.15, prevClose: 240.02, kind: "stock" },
-  { symbol: "NVDA", name: "NVIDIA", quantity: 42, costBasis: 3150, price: 141.8, prevClose: 138.6, kind: "stock" },
-  { symbol: "MSFT", name: "Microsoft", quantity: 9, costBasis: 3020, price: 431.5, prevClose: 429.75, kind: "stock" },
-  { symbol: "AMZN", name: "Amazon", quantity: 15, costBasis: 2410, price: 207.3, prevClose: 209.1, kind: "stock" },
-  { symbol: "BTC", name: "Bitcoin", quantity: 0.042, costBasis: 2600, price: 97250, prevClose: 95880, kind: "crypto" },
+  { accountId: "rh", symbol: "AAPL", name: "Apple", quantity: 30, costBasis: 4890, price: 238.15, prevClose: 240.02, kind: "stock" },
+  { accountId: "rh", symbol: "NVDA", name: "NVIDIA", quantity: 42, costBasis: 3150, price: 141.8, prevClose: 138.6, kind: "stock" },
+  { accountId: "rh", symbol: "MSFT", name: "Microsoft", quantity: 9, costBasis: 3020, price: 431.5, prevClose: 429.75, kind: "stock" },
+  { accountId: "rh", symbol: "AMZN", name: "Amazon", quantity: 15, costBasis: 2410, price: 207.3, prevClose: 209.1, kind: "stock" },
+  { accountId: "roth", symbol: "VOO", name: "Vanguard S&P 500 ETF", quantity: 18.5, costBasis: 8120, price: 562.4, prevClose: 558.9, kind: "etf" },
+  { accountId: "roth", symbol: "SCHD", name: "Schwab US Dividend Equity ETF", quantity: 60, costBasis: 4380, price: 81.2, prevClose: 81.05, kind: "etf" },
+  { accountId: "rhc", symbol: "BTC", name: "Bitcoin", quantity: 0.042, costBasis: 2600, price: 97250, prevClose: 95880, kind: "crypto" },
 ];
+
+/** A year of made-up daily closes per demo holding, ending at yesterday's close. */
+export const priceHistory: Record<string, NetWorthPoint[]> = Object.fromEntries(
+  holdings.map((h, k) => {
+    const r = rng(100 + k);
+    const vol = h.kind === "crypto" ? 0.03 : 0.013;
+    const walk: number[] = [];
+    let x = 0;
+    for (let i = 0; i < 365; i++) {
+      x += 0.0006 + (r() - 0.5) * 2 * vol;
+      walk.push(x);
+    }
+    const end = walk[walk.length - 1];
+    const pts = walk.map((w, i) => {
+      const d = new Date(TODAY);
+      d.setDate(d.getDate() - (365 - i));
+      return { date: iso(d), value: Math.round(h.prevClose * Math.exp(w - end) * 100) / 100 };
+    });
+    return [h.symbol, pts];
+  }),
+);
 
 const merchants: { name: string; category: Category["id"]; min: number; max: number; weight: number }[] = [
   { name: "Whole Foods", category: "groceries", min: 18, max: 120, weight: 5 },

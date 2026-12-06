@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Account, CategoryId, Holding, NetWorthPoint, Transaction } from "../data/types";
+import type { Account, CategoryId, CategoryRule, Holding, NetWorthPoint, Transaction } from "../data/types";
 
 /** True inside the Tauri desktop shell; false when the UI runs in a plain browser (npm run dev). */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -11,6 +11,10 @@ export interface Snapshot {
   holdings: Holding[];
   netWorthHistory: NetWorthPoint[];
   lastSync: number | null;
+  /** Daily closes per held symbol, oldest first. */
+  priceHistory: Record<string, NetWorthPoint[]>;
+  settings: Record<string, string>;
+  rules: CategoryRule[];
 }
 
 export interface SyncReport {
@@ -29,13 +33,15 @@ export const api = {
   setCategory: (id: string, category: CategoryId, remember: boolean) => invoke<number>("set_category", { id, category, remember }),
   markReviewed: (ids: string[]) => invoke<void>("mark_reviewed", { ids }),
   setAccountKind: (id: string, kind: Account["kind"]) => invoke<void>("set_account_kind", { id, kind }),
+  setSetting: (key: string, value: string | null) => invoke<void>("set_setting", { key, value }),
+  deleteRule: (merchantKey: string) => invoke<void>("delete_rule", { merchantKey }),
   setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => invoke<void>("set_account_flags", { id, excluded, inverted }),
-  onSync: (started: () => void, finished: (r: SyncReport) => void) => {
+  onSync: (started: () => void, finished: (r: SyncReport) => void, pricesUpdated: () => void) => {
     const a = listen("sync-started", started);
     const b = listen<SyncReport>("sync-finished", (e) => finished(e.payload));
+    const c = listen("prices-updated", pricesUpdated);
     return () => {
-      a.then((u) => u());
-      b.then((u) => u());
+      [a, b, c].forEach((p) => p.then((u) => u()));
     };
   },
 };

@@ -1,6 +1,6 @@
 //! Sync orchestration: keychain → SimpleFIN → SQLite, on demand and every 6 hours.
 
-use crate::{db, secrets, simplefin};
+use crate::{db, prices, secrets, simplefin};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -19,6 +19,7 @@ const OVERLAP_DAYS: i64 = 14;
 pub struct AppState {
     pub db: Mutex<rusqlite::Connection>,
     pub syncing: tokio::sync::Mutex<()>,
+    pub pricing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Serialize, Clone)]
@@ -101,12 +102,76 @@ pub async fn run(app: &AppHandle, force: bool) -> SyncReport {
     report
 }
 
-/// Sync at launch if stale, then every 6 hours while the app is open.
+/// Refresh market prices for everything you hold. A full year of daily closes is fetched
+/// once a day per symbol; otherwise a light 5-day request updates the price and previous close.
+pub async fn refresh_prices(app: &AppHandle) -> usize {
+    let state = app.state::<AppState>();
+    let Ok(_guard) = state.pricing.try_lock() else { return 0 };
+    let targets = match db::price_targets(&state.db.lock().unwrap()) {
+        Ok(t) => t,
+        Err(_) => return 0,
+    };
+    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let mut updated = 0;
+    for t in targets {
+        let fresh_history = t.history_date.as_deref() == Some(today.as_str());
+        if t.missing && fresh_history {
+            continue; // checked today already; no source has it
+        }
+        let range = if fresh_history { "5d" } else { "1y" };
+        let tries = match &t.yahoo {
+            Some(y) if !t.missing => vec![y.clone()],
+            _ => prices::candidates(&t.symbol, t.is_crypto),
+        };
+        let mut found = false;
+        for y in tries {
+            match prices::fetch(&y, range).await {
+                Ok(Some(chart)) => {
+                    let full = if range == "1y" { Some(today.as_str()) } else { None };
+                    if db::save_chart(&mut state.db.lock().unwrap(), &t.symbol, &y, &chart, full).is_ok() {
+                        updated += 1;
+                    }
+                    found = true;
+                    break;
+                }
+                Ok(None) => continue,
+                Err(_) => {
+                    found = true; // network trouble: don't mark as missing, try again later
+                    break;
+                }
+            }
+        }
+        if !found {
+            let _ = db::mark_missing(&state.db.lock().unwrap(), &t.symbol, &today);
+        }
+    }
+    if updated > 0 {
+        let _ = app.emit("prices-updated", updated);
+    }
+    updated
+}
+
+/// Sync at launch if stale, then every 6 hours while the app is open. Prices refresh every
+/// 5 minutes while markets are open (crypto never closes) and hourly otherwise.
 pub fn start_background(app: AppHandle) {
+    let a = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            run(&app, false).await;
+            let r = run(&a, false).await;
+            if !r.skipped && r.ok {
+                refresh_prices(&a).await;
+            }
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        loop {
+            refresh_prices(&app).await;
+            let any_crypto = db::price_targets(&app.state::<AppState>().db.lock().unwrap())
+                .map(|t| t.iter().any(|x| x.is_crypto || x.yahoo.as_deref().is_some_and(|y| y.ends_with("-USD"))))
+                .unwrap_or(false);
+            let wait = if prices::market_open_now(any_crypto) { 5 * 60 } else { 60 * 60 };
+            tokio::time::sleep(Duration::from_secs(wait)).await;
         }
     });
 }

@@ -13,7 +13,7 @@ type Range = "1M" | "3M" | "YTD" | "1Y";
 const RANGE_DAYS: Record<Range, number> = { "1M": 30, "3M": 91, YTD: 0, "1Y": 365 };
 
 export function Dashboard({ go, openBudget }: { go: (p: Page) => void; openBudget: (c: CategoryId) => void }) {
-  const { netWorth, transactions, accounts, markReviewed, netWorthHistory: history } = useStore();
+  const { netWorth, transactions, accounts, markReviewed, netWorthHistory: history, budgets: budgetMap, recurringOverrides } = useStore();
   const TODAY = new Date();
   const [range, setRange] = useState<Range>("3M");
   const [hover, setHover] = useState<Point | null>(null);
@@ -42,14 +42,14 @@ export function Dashboard({ go, openBudget }: { go: (p: Page) => void; openBudge
   const month = `${y}-${String(m + 1).padStart(2, "0")}`;
   const byCat = spendByCategory(transactions, month);
   const budgets = categories
-    .filter((c) => c.budget && c.id !== "rent")
-    .map((c) => ({ ...c, spent: byCat.get(c.id) ?? 0 }))
+    .filter((c) => budgetMap[c.id] && c.id !== "rent")
+    .map((c) => ({ ...c, budget: budgetMap[c.id], spent: byCat.get(c.id) ?? 0 }))
     .sort((a, b) => b.spent / b.budget! - a.spent / a.budget!)
     .slice(0, 5);
 
   const toReview = transactions.filter((t) => !t.reviewed).slice(0, 6);
 
-  const upcoming = detectRecurring(transactions, TODAY)
+  const upcoming = detectRecurring(transactions, recurringOverrides, TODAY)
     .map((r) => ({ ...r, inDays: Math.round((+r.next - +new Date(y, m, TODAY.getDate())) / 864e5) }))
     .slice(0, 4);
 
@@ -138,7 +138,7 @@ export function Dashboard({ go, openBudget }: { go: (p: Page) => void; openBudge
           {upcoming.length === 0 && <div className="empty">No recurring charges found yet. They show up after two months of history.</div>}
           <ul className="tx-list compact">
             {upcoming.map((u) => (
-              <li key={u.merchant}>
+              <li key={u.key + u.amount}>
                 <Avatar name={u.merchant} size={30} />
                 <div className="tx-main">
                   <div className="tx-merchant">{u.merchant}</div>

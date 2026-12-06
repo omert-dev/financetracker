@@ -46,9 +46,13 @@ Shortcuts: `Ctrl+1` … `Ctrl+6` switch pages.
   - Net-worth history is rebuilt backwards from transactions, so the chart has 90 days of history after the first sync
   - Recurring charges are detected from your transactions
 - ✅ Local SQLite database in the app data folder (`%APPDATA%\com.ledger.app\ledger.db`)
-- ⏳ SnapTrade sync (Robinhood holdings)
-- ⏳ Live quotes (Finnhub WebSocket for stocks, Coinbase for crypto); demo prices tick randomly for now
-- ⏳ Editable budgets
+- ✅ Market prices from Yahoo Finance (free, no key; unofficial API): a year of daily closes once a day, current price every 5 minutes while markets are open
+  - Investments shows gain/loss today, past week, month and year per account (e.g. Individual vs Roth IRA), and balances move with live prices
+- ✅ Editable budgets; click a budget to see what you spent
+- ✅ Each transaction shows why it got its category (your choice, your rule, card category code, or keyword); your rules are listed and deletable
+- ✅ Recurring detection by merchant + amount + ~monthly spacing, with "mark as recurring" / "not recurring" overrides
+- ⏳ SnapTrade sync (Robinhood holdings, if SimpleFIN doesn't cover them)
+- ⏳ Optional AI categorization for merchants the rules can't identify
 
 ## Tests
 

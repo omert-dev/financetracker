@@ -85,22 +85,34 @@ fn has(text: &str, kw: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 pub fn guess(text: &str, mcc: Option<&str>, amount: f64) -> &'static str {
+    guess_with_reason(text, mcc, amount).0
+}
+
+/// Category plus a short reason the app can show ("mcc:5411", "keyword:netflix", "money-in", "default").
+pub fn guess_with_reason(text: &str, mcc: Option<&str>, amount: f64) -> (&'static str, String) {
     let t = text.to_lowercase();
     // Money in: income unless it's clearly a transfer/refund-style movement.
     if amount > 0.0 {
-        if KEYWORDS.iter().any(|(k, c)| *c == "transfer" && has(&t, k)) {
-            return "transfer";
+        if let Some((k, _)) = KEYWORDS.iter().find(|(k, c)| *c == "transfer" && has(&t, k)) {
+            return ("transfer", format!("keyword:{k}"));
         }
-        return "income";
+        return ("income", "money-in".into());
     }
-    if let Some(c) = KEYWORDS.iter().find(|(k, c)| (*c == "transfer" || *c == "rent") && has(&t, k)).map(|(_, c)| *c) {
-        return c;
+    if let Some((k, c)) = KEYWORDS.iter().find(|(k, c)| (*c == "transfer" || *c == "rent") && has(&t, k)) {
+        return (c, format!("keyword:{k}"));
     }
-    if let Some(c) = mcc.and_then(|m| m.trim().parse().ok()).and_then(by_mcc) {
-        return c;
+    if let Some(m) = mcc.map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(c) = m.parse().ok().and_then(by_mcc) {
+            return (c, format!("mcc:{m}"));
+        }
     }
-    KEYWORDS.iter().find(|(k, _)| has(&t, k)).map(|(_, c)| *c).unwrap_or("other")
+    KEYWORDS
+        .iter()
+        .find(|(k, _)| has(&t, k))
+        .map(|(k, c)| (*c, format!("keyword:{k}")))
+        .unwrap_or(("other", "default".into()))
 }
 
 #[cfg(test)]
@@ -116,6 +128,8 @@ mod tests {
         assert_eq!(guess("ACME CORP PAYROLL", None, 3000.0), "income");
         assert_eq!(guess("Mystery LLC", None, -3.0), "other");
         assert_eq!(guess("Current Electric Co", None, -80.0), "utilities");
+        assert_eq!(guess_with_reason("LOCAL GROCER", Some("5411"), -1.0).1, "mcc:5411");
+        assert_eq!(guess_with_reason("Netflix.com", None, -1.0).1, "keyword:netflix");
     }
 
     #[test]

@@ -340,3 +340,33 @@ select.move:hover { color: var(--accent); }
 .acct-settings .check { margin-top: 0; }
 .acct-settings .check { flex-wrap: wrap; }
 .acct-settings .check .muted { flex-basis: 100%; padding-left: 24px; font-size: 12px; }
+
+/* ───────── Investments: accounts & periods ───────── */
+.acct-tabs { display: flex; gap: 10px; flex-wrap: wrap; }
+.acct-tabs button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 170px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; padding: 10px 16px; text-align: left; transition: border-color 0.15s, background 0.15s; }
+.acct-tabs button span { font-size: 12.5px; color: var(--text-2); font-weight: 500; }
+.acct-tabs button b { font-size: 16px; }
+.acct-tabs button:hover { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.acct-tabs button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface-1)); }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+@media (max-width: 1180px) { .grid-4 { grid-template-columns: repeat(2, 1fr); } }
+.footnote.tight { margin: -6px 2px 0; }
+.title-sub { font-weight: 400; font-size: 13px; margin-left: 6px; }
+
+/* ───────── Budget editing & rules ───────── */
+.hero-actions { display: flex; gap: 10px; align-items: center; }
+.pill-btn { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 13px; }
+.pill-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.budget-edit { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 6px 6px 6px 12px; width: 100%; }
+.budget-edit:focus-within { border-color: var(--accent); }
+.budget-edit input { background: none; border: 0; outline: none; width: 90px; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.budget-edit .dollar { color: var(--text-2); font-weight: 600; }
+.budget-edit .primary { margin-left: auto; padding: 6px 14px; }
+.budget-edit.compact { width: 130px; padding: 4px 10px; }
+.budget-edit.compact input { width: 100%; text-align: right; font-size: 14px; }
+.budget-form { list-style: none; padding: 0; margin: 6px 0 0; width: 100%; display: grid; gap: 6px; }
+.budget-form li { display: flex; justify-content: space-between; align-items: center; }
+.budget-total { display: flex; justify-content: space-between; width: 100%; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 6px; }
+.footnote.pad { padding: 0 22px; margin: -2px 0 8px; }
+.why { width: 100%; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; color: var(--text-2); }
+.why b { color: var(--text); font-weight: 600; }

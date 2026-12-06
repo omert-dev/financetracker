@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, isTauri, type Snapshot, type SyncReport } from "../lib/native";
 import * as demo from "./demo";
-import type { Account, CategoryId, Holding, NetWorthPoint, Transaction } from "./types";
+import { categories } from "./categories";
+import type { Account, CategoryId, CategoryRule, Holding, NetWorthPoint, Transaction } from "./types";
 
 export interface SyncState {
   syncing: boolean;
@@ -21,6 +22,8 @@ interface Store {
   holdings: Holding[];
   transactions: Transaction[];
   netWorthHistory: NetWorthPoint[];
+  /** Daily closes per symbol, for 1W/1M/1Y gains and the portfolio chart. */
+  priceHistory: Record<string, NetWorthPoint[]>;
   netWorth: number;
   investmentsValue: number;
   lastTick: number;
@@ -32,7 +35,34 @@ interface Store {
   markReviewed: (ids: string[]) => void;
   setAccountKind: (id: string, kind: Account["kind"]) => void;
   setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => void;
+  /** Monthly budget per category (your edits over the defaults). Missing = no budget. */
+  budgets: Partial<Record<CategoryId, number>>;
+  setBudget: (category: CategoryId, amount: number | null | "default") => void;
+  /** Your recurring overrides by merchant key: true = always recurring, false = never. */
+  recurringOverrides: Record<string, boolean>;
+  setRecurring: (merchantKey: string, value: boolean | null) => void;
+  rules: CategoryRule[];
+  deleteRule: (merchantKey: string) => void;
 }
+
+/** Defaults from categories.ts, then your saved settings on top. */
+function readSettings(settings: Record<string, string>) {
+  const budgets: Partial<Record<CategoryId, number>> = {};
+  for (const c of categories) if (c.budget) budgets[c.id] = c.budget;
+  const recurringOverrides: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(settings)) {
+    if (k.startsWith("budget:")) {
+      const cat = k.slice(7) as CategoryId;
+      if (v === "none") delete budgets[cat];
+      else budgets[cat] = Number(v);
+    } else if (k.startsWith("recurring:")) {
+      recurringOverrides[k.slice(10)] = v === "yes";
+    }
+  }
+  return { budgets, recurringOverrides };
+}
+
+const budgetValue = (amount: number | null | "default") => (amount === "default" ? null : amount === null ? "none" : String(Math.round(amount * 100) / 100));
 
 const Ctx = createContext<Store | null>(null);
 
@@ -68,6 +98,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<Snapshot | null>(null);
   const [ready, setReady] = useState(!isTauri);
   const [demoTx, setDemoTx] = useState(demo.transactions);
+  const [demoSettings, setDemoSettings] = useState<Record<string, string>>({});
   const [sync, setSync] = useState<SyncState>({ syncing: false, lastSync: null, messages: [], ok: true });
   const demoFeed = useDemoPrices(demo.holdings, !live);
 
@@ -91,6 +122,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setSync((s) => ({ ...s, syncing: false, ok: r.ok, messages: r.messages }));
         reload();
       },
+      () => reload(),
     );
   }, [reload]);
 
@@ -118,7 +150,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
     };
 
+    const setLocal = (key: string, value: string | null) =>
+      setDemoSettings((s) => {
+        const n = { ...s };
+        if (value === null) delete n[key];
+        else n[key] = value;
+        return n;
+      });
+
     if (live) {
+      const settings = live.settings ?? {};
+      const save = (key: string, value: string | null) => {
+        api.setSetting(key, value).then(reload);
+      };
       const counted = live.accounts.filter((a) => !a.excluded);
       const investmentsValue = counted.filter((a) => a.kind === "brokerage" || a.kind === "crypto").reduce((s, a) => s + a.balance, 0);
       return {
@@ -129,6 +173,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         holdings: live.holdings,
         transactions: live.transactions,
         netWorthHistory: live.netWorthHistory,
+        priceHistory: live.priceHistory ?? {},
         netWorth: counted.reduce((s, a) => s + a.balance, 0),
         investmentsValue,
         lastTick: live.lastSync ?? 0,
@@ -146,15 +191,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setAccountFlags: (id, excluded, inverted) => {
           api.setAccountFlags(id, excluded, inverted).then(reload);
         },
+        ...readSettings(settings),
+        setBudget: (cat, amount) => save(`budget:${cat}`, budgetValue(amount)),
+        setRecurring: (key, v) => save(`recurring:${key}`, v === null ? null : v ? "yes" : "no"),
+        rules: live.rules ?? [],
+        deleteRule: (key) => {
+          api.deleteRule(key).then(reload);
+        },
       };
     }
 
     const { holdings, lastTick } = demoFeed;
-    const stockValue = holdings.filter((h) => h.kind !== "crypto").reduce((s, h) => s + h.quantity * h.price, 0);
-    const cryptoValue = holdings.filter((h) => h.kind === "crypto").reduce((s, h) => s + h.quantity * h.price, 0);
-    const accounts = demo.accounts.map((a) =>
-      a.kind === "brokerage" ? { ...a, balance: stockValue } : a.kind === "crypto" ? { ...a, balance: cryptoValue } : a,
-    );
+    const byAccount = (id: string) => holdings.filter((h) => h.accountId === id).reduce((s, h) => s + h.quantity * h.price, 0);
+    const accounts = demo.accounts.map((a) => (a.kind === "brokerage" || a.kind === "crypto" ? { ...a, balance: byAccount(a.id) } : a));
+    const invested = holdings.reduce((s, h) => s + h.quantity * h.price, 0);
     const netWorth = accounts.reduce((s, a) => s + a.balance, 0);
     return {
       ...common,
@@ -164,8 +214,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       holdings,
       transactions: demoTx,
       netWorthHistory: [...demoHistory.slice(0, -1), { date: demoHistory[demoHistory.length - 1].date, value: netWorth }],
+      priceHistory: demo.priceHistory,
       netWorth,
-      investmentsValue: stockValue + cryptoValue,
+      investmentsValue: invested,
       lastTick,
       recategorize: async (id, category) => {
         setDemoTx((ts) => ts.map((t) => (t.id === id ? { ...t, category, reviewed: true } : t)));
@@ -174,8 +225,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       markReviewed: (ids) => setDemoTx((ts) => ts.map((t) => (ids.includes(t.id) ? { ...t, reviewed: true } : t))),
       setAccountKind: () => {},
       setAccountFlags: () => {},
+      ...readSettings(demoSettings),
+      setBudget: (cat, amount) => setLocal(`budget:${cat}`, budgetValue(amount)),
+      setRecurring: (key, v) => setLocal(`recurring:${key}`, v === null ? null : v ? "yes" : "no"),
+      rules: [],
+      deleteRule: () => {},
     };
-  }, [live, ready, sync, demoFeed, demoTx, reload]);
+  }, [live, ready, sync, demoFeed, demoTx, demoSettings, reload]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
