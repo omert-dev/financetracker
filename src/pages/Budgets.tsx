@@ -1,10 +1,11 @@
 import { Card, Meter } from "../components/ui";
-import { categories, TODAY } from "../data/demo";
+import { categories } from "../data/categories";
 import { spendByCategory, useStore } from "../data/store";
 import { money0 } from "../lib/format";
 
 export function Budgets() {
   const { transactions } = useStore();
+  const TODAY = new Date();
   const month = `${TODAY.getFullYear()}-${String(TODAY.getMonth() + 1).padStart(2, "0")}`;
   const byCat = spendByCategory(transactions, month);
   const rows = categories.filter((c) => c.budget).map((c) => ({ ...c, spent: byCat.get(c.id) ?? 0 }));

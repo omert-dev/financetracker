@@ -269,3 +269,31 @@ button.primary:disabled { opacity: 0.45; cursor: default; }
 .conn-form button:not(.primary) { background: none; border: 0; color: var(--text-2); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ───────── Connections & sync ───────── */
+.sync-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: 1px solid var(--border); color: var(--text-2); border-radius: 99px; padding: 4px 12px; font-size: 12.5px; }
+.sync-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+.sync-btn.bad { color: var(--critical); border-color: color-mix(in srgb, var(--critical) 40%, transparent); }
+.spin { display: inline-block; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+button.demo-tag { width: 100%; text-align: left; background: none; }
+button.demo-tag:hover { background: var(--surface-2); }
+.steps { margin: 0 0 14px; padding-left: 20px; color: var(--text-2); display: grid; gap: 6px; }
+.steps b { color: var(--text); font-weight: 600; }
+.connect .conn-form { max-width: 620px; margin-bottom: 10px; }
+.connect .link { margin-top: 4px; }
+.link:disabled { opacity: 0.45; cursor: default; text-decoration: none; }
+.status-ok { color: var(--good-text); font-size: 12.5px; font-weight: 600; }
+.error-box, .warn-box { border-radius: 10px; padding: 10px 12px; font-size: 13px; margin: 6px 0 10px; max-width: 620px; }
+.error-box { background: color-mix(in srgb, var(--critical) 12%, transparent); color: var(--critical); }
+.warn-box { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning-text); }
+.row-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.row-actions button, .conn-list li > button { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 7px 14px; font-weight: 600; }
+.row-actions button:disabled { opacity: 0.5; cursor: default; }
+.row-actions button.link { background: none; border: 0; padding: 0 4px; }
+.danger-quiet { color: var(--text-2); }
+.row-actions button.danger { background: color-mix(in srgb, var(--critical) 14%, transparent); color: var(--critical); border-color: transparent; }
+.confirm { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
+.kind-select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font: inherit; font-size: 12.5px; color: var(--text-2); }
+.check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text-2); margin-top: 6px; }
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--surface-3); border: 1px solid var(--border); border-radius: 12px; padding: 10px 16px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); animation: fade 0.2s ease; z-index: 20; }

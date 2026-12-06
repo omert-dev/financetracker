@@ -1,10 +1,49 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { Account, CategoryId, Holding, NetWorthPoint, Transaction } from "../data/types";
 
 /** True inside the Tauri desktop shell; false when the UI runs in a plain browser (npm run dev). */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export interface Snapshot {
+  accounts: Account[];
+  transactions: Transaction[];
+  holdings: Holding[];
+  netWorthHistory: NetWorthPoint[];
+  lastSync: number | null;
+}
+
+export interface SyncReport {
+  ok: boolean;
+  newTransactions: number;
+  messages: string[];
+  skipped: boolean;
+}
+
+export const api = {
+  snapshot: () => invoke<Snapshot>("get_snapshot"),
+  status: () => invoke<{ simplefin: boolean }>("connection_status"),
+  connectSimplefin: (token: string) => invoke<SyncReport>("connect_simplefin", { token }),
+  disconnectSimplefin: (deleteData: boolean) => invoke<void>("disconnect_simplefin", { deleteData }),
+  syncNow: () => invoke<SyncReport>("sync_now"),
+  setCategory: (id: string, category: CategoryId, remember: boolean) => invoke<number>("set_category", { id, category, remember }),
+  markReviewed: (ids: string[]) => invoke<void>("mark_reviewed", { ids }),
+  setAccountKind: (id: string, kind: Account["kind"]) => invoke<void>("set_account_kind", { id, kind }),
+  onSync: (started: () => void, finished: (r: SyncReport) => void) => {
+    const a = listen("sync-started", started);
+    const b = listen<SyncReport>("sync-finished", (e) => finished(e.payload));
+    return () => {
+      a.then((u) => u());
+      b.then((u) => u());
+    };
+  },
+};
 
 export const secrets = {
   set: (name: string, value: string) => invoke<void>("set_secret", { name, value }),
   has: (name: string) => (isTauri ? invoke<boolean>("has_secret", { name }) : Promise.resolve(false)),
   remove: (name: string) => invoke<void>("delete_secret", { name }),
 };
+
+/** The public SimpleFIN demo account, for trying the app before paying for the Bridge. */
+export const SIMPLEFIN_DEMO = "https://demo:demo@beta-bridge.simplefin.org/simplefin";

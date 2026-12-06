@@ -17,7 +17,7 @@ export interface Account {
 export type CategoryId =
   | "groceries" | "dining" | "transport" | "shopping" | "subscriptions"
   | "rent" | "utilities" | "entertainment" | "health" | "travel"
-  | "income" | "transfer";
+  | "income" | "transfer" | "other";
 
 export interface Category {
   id: CategoryId;
@@ -36,6 +36,7 @@ export interface Transaction {
   amount: number;
   category: CategoryId;
   reviewed: boolean;
+  pending?: boolean;
   recurring?: boolean;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useStore } from "./data/store";
-import { Accounts } from "./pages/Accounts";
+import { Accounts, relative } from "./pages/Accounts";
 import { Budgets } from "./pages/Budgets";
 import { Dashboard } from "./pages/Dashboard";
 import { Investments } from "./pages/Investments";
@@ -26,7 +26,7 @@ const NAV: { page: Page; icon: ReactNode; key: string }[] = [
 
 export function App() {
   const [page, setPage] = useState<Page>("Dashboard");
-  const { source, transactions } = useStore();
+  const { source, transactions, sync, syncNow } = useStore();
   const toReview = transactions.filter((t) => !t.reviewed).length;
 
   // Ctrl+1…6 switches pages, like a native Windows app.
@@ -55,13 +55,22 @@ export function App() {
           ))}
         </ul>
         <div className="sidebar-foot">
-          {source === "demo" && <div className="demo-tag">Demo data<span>Connect accounts in Accounts</span></div>}
+          {source === "demo" && (
+            <button className="demo-tag" onClick={() => setPage("Accounts")}>Demo data<span>Connect your bank in Accounts</span></button>
+          )}
         </div>
       </nav>
       <main className="main">
         <header className="topbar">
           <h1>{page === "Dashboard" ? greeting() : page}</h1>
-          <span className="sync muted">Synced just now</span>
+          {source === "live" ? (
+            <button className={`sync-btn ${sync.ok ? "" : "bad"}`} onClick={syncNow} disabled={sync.syncing} title="Sync now">
+              <span className={sync.syncing ? "spin" : ""} aria-hidden>↻</span>
+              {sync.syncing ? "Syncing…" : !sync.ok ? "Sync failed · retry" : sync.lastSync ? `Synced ${relative(sync.lastSync)}` : "Sync now"}
+            </button>
+          ) : (
+            <span className="sync muted">Demo data</span>
+          )}
         </header>
         {page === "Dashboard" && <Dashboard go={setPage} />}
         {page === "Transactions" && <Transactions />}

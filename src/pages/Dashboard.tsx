@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { AreaChart, type Point } from "../charts/AreaChart";
 import { PaceChart } from "../charts/PaceChart";
 import { AnimatedMoney, Avatar, Card, Delta, Meter, Segmented } from "../components/ui";
-import { buildNetWorthHistory, categories, categoryById, recurringCharges, TODAY } from "../data/demo";
+import { categories, categoryById } from "../data/categories";
+import { detectRecurring } from "../lib/recurring";
 import { cumulativeSpend, spendByCategory, useStore } from "../data/store";
 import { money, money0, shortDate, signedMoney, signedPct } from "../lib/format";
 import type { Page } from "../App";
@@ -11,18 +12,18 @@ type Range = "1M" | "3M" | "YTD" | "1Y";
 const RANGE_DAYS: Record<Range, number> = { "1M": 30, "3M": 91, YTD: 0, "1Y": 365 };
 
 export function Dashboard({ go }: { go: (p: Page) => void }) {
-  const { netWorth, transactions, accounts, markReviewed } = useStore();
+  const { netWorth, transactions, accounts, markReviewed, netWorthHistory: history } = useStore();
+  const TODAY = new Date();
   const [range, setRange] = useState<Range>("3M");
   const [hover, setHover] = useState<Point | null>(null);
-
-  const history = useMemo(() => buildNetWorthHistory(netWorth), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const series: Point[] = useMemo(() => {
     const days = range === "YTD" ? Math.ceil((+TODAY - +new Date(TODAY.getFullYear(), 0, 1)) / 864e5) + 1 : RANGE_DAYS[range];
     const pts = history.slice(-days).map((p) => ({ label: shortDate(p.date), value: p.value }));
+    if (pts.length === 0) return [{ label: "Today", value: netWorth }];
     pts[pts.length - 1] = { ...pts[pts.length - 1], value: netWorth }; // live end point
     return pts;
-  }, [history, range, netWorth]);
+  }, [history, range, netWorth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = hover ?? series[series.length - 1];
   const change = shown.value - series[0].value;
@@ -47,12 +48,8 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
 
   const toReview = transactions.filter((t) => !t.reviewed).slice(0, 6);
 
-  const upcoming = recurringCharges
-    .map((r) => {
-      const next = new Date(y, TODAY.getDate() <= r.day ? m : m + 1, r.day);
-      return { ...r, next, inDays: Math.round((+next - +new Date(y, m, TODAY.getDate())) / 864e5) };
-    })
-    .sort((a, b) => a.inDays - b.inDays)
+  const upcoming = detectRecurring(transactions, TODAY)
+    .map((r) => ({ ...r, inDays: Math.round((+r.next - +new Date(y, m, TODAY.getDate())) / 864e5) }))
     .slice(0, 4);
 
   const groups = [
@@ -71,8 +68,8 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
               {hover ? <span>{money(shown.value)}</span> : <AnimatedMoney value={netWorth} />}
             </div>
             <div className="hero-sub">
-              <Delta value={change} text={`${signedMoney(change)} (${signedPct(change / Math.abs(series[0].value))})`} />
-              <span className="muted">{hover ? hover.label : `past ${range === "YTD" ? "year to date" : range}`}</span>
+              <Delta value={change} text={`${signedMoney(change)} (${signedPct(series[0].value ? change / Math.abs(series[0].value) : 0)})`} />
+              <span className="muted">{hover ? hover.label : series.length < 2 ? "History builds as you sync" : `past ${range === "YTD" ? "year to date" : range}`}</span>
             </div>
           </div>
           <Segmented label="Time range" options={["1M", "3M", "YTD", "1Y"] as Range[]} value={range} onChange={setRange} />
@@ -84,7 +81,7 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
         <Card title="Spending this month" action={<button className="link" onClick={() => go("Budgets")}>Budgets →</button>}>
           <div className="stat-row">
             <div className="stat-value">{money0(spent)}</div>
-            <Delta value={pace} goodWhenUp={false} text={`${money0(Math.abs(pace))} ${pace > 0 ? "more" : "less"} than last month`} />
+            <Delta value={pace} goodWhenUp={false} text={Math.abs(pace) < 1 ? "Same as last month" : `${money0(Math.abs(pace))} ${pace > 0 ? "more" : "less"} than last month`} />
           </div>
           <p className="footnote">Excludes rent and transfers.</p>
           <PaceChart current={cur} previous={prev} />
@@ -137,12 +134,13 @@ export function Dashboard({ go }: { go: (p: Page) => void }) {
         </Card>
 
         <Card title="Upcoming" action={<button className="link" onClick={() => go("Recurring")}>Recurring →</button>}>
+          {upcoming.length === 0 && <div className="empty">No recurring charges found yet. They show up after two months of history.</div>}
           <ul className="tx-list compact">
             {upcoming.map((u) => (
-              <li key={u.name}>
-                <Avatar name={u.name} size={30} />
+              <li key={u.merchant}>
+                <Avatar name={u.merchant} size={30} />
                 <div className="tx-main">
-                  <div className="tx-merchant">{u.name}</div>
+                  <div className="tx-merchant">{u.merchant}</div>
                   <div className="tx-cat">{u.inDays === 0 ? "Today" : u.inDays === 1 ? "Tomorrow" : `In ${u.inDays} days`}</div>
                 </div>
                 <div className="tx-amt">{money(u.amount)}</div>

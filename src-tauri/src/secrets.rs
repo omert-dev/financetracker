@@ -4,18 +4,33 @@
 use keyring::Entry;
 
 const SERVICE: &str = "com.ledger.app";
-const ALLOWED: &[&str] = &["simplefin_access_url", "snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token"];
+/// Keys the UI may write directly. The SimpleFIN access URL is not here: it is only
+/// written by `connect_simplefin`, after the token has been claimed and verified.
+const UI_WRITABLE: &[&str] = &["snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token"];
+const ALL: &[&str] = &["simplefin_access_url", "snaptrade_client_id", "snaptrade_consumer_key", "finnhub_token"];
 
 fn entry(name: &str) -> Result<Entry, String> {
-    if !ALLOWED.contains(&name) {
+    if !ALL.contains(&name) {
         return Err(format!("unknown secret: {name}"));
     }
     Entry::new(SERVICE, name).map_err(|e| e.to_string())
 }
 
+/// Rust-side read. Never exposed as a command.
+pub fn get(name: &str) -> Option<String> {
+    entry(name).ok()?.get_password().ok()
+}
+
+pub fn store(name: &str, value: &str) -> Result<(), String> {
+    entry(name)?.set_password(value).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn set_secret(name: String, value: String) -> Result<(), String> {
-    entry(&name)?.set_password(&value).map_err(|e| e.to_string())
+    if !UI_WRITABLE.contains(&name.as_str()) {
+        return Err(format!("{name} can't be set directly"));
+    }
+    store(&name, &value)
 }
 
 #[tauri::command]

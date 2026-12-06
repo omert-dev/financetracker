@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Avatar, Card, Segmented } from "../components/ui";
-import { categories, categoryById } from "../data/demo";
+import { categories, categoryById } from "../data/categories";
 import { useStore } from "../data/store";
 import type { CategoryId, Transaction } from "../data/types";
 import { dayLabel, money, shortDate, signedMoney } from "../lib/format";
@@ -12,6 +12,14 @@ export function Transactions() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("All");
   const [selected, setSelected] = useState<string | null>(null);
+  const [remember, setRemember] = useState(true);
+  const [toast, setToast] = useState("");
+
+  const pick = async (id: string, merchant: string, c: CategoryId) => {
+    const others = await recategorize(id, c, remember);
+    setToast(others > 0 ? `Also moved ${others} other ${merchant} transaction${others === 1 ? "" : "s"}` : remember ? `Future ${merchant} transactions will use this category` : "");
+    setTimeout(() => setToast(""), 3500);
+  };
 
   const acctName = (id: string) => accounts.find((a) => a.id === id)?.name ?? "";
 
@@ -57,6 +65,7 @@ export function Transactions() {
                   <div className="tx-main">
                     <div className="tx-merchant">
                       {t.merchant}
+                      {t.pending && <span className="pill quiet">Pending</span>}
                       {!t.reviewed && <span className="pill">New</span>}
                       {t.recurring && <span className="pill quiet">Recurring</span>}
                     </div>
@@ -80,19 +89,24 @@ export function Transactions() {
           <dl>
             <dt>Date</dt><dd>{shortDate(sel.date)}</dd>
             <dt>Account</dt><dd>{acctName(sel.accountId)}</dd>
-            <dt>Status</dt><dd>{sel.reviewed ? "Reviewed" : "Needs review"}</dd>
+            <dt>Status</dt><dd>{sel.pending ? "Pending" : sel.reviewed ? "Reviewed" : "Needs review"}</dd>
           </dl>
           <div className="eyebrow">Category</div>
           <div className="cat-grid">
             {categories.map((c) => (
-              <button key={c.id} className={c.id === sel.category ? "on" : ""} onClick={() => recategorize(sel.id, c.id as CategoryId)}>
+              <button key={c.id} className={c.id === sel.category ? "on" : ""} onClick={() => pick(sel.id, sel.merchant, c.id as CategoryId)}>
                 <span>{c.emoji}</span>{c.name}
               </button>
             ))}
           </div>
+          <label className="check">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            Always use this for {sel.merchant}
+          </label>
           {!sel.reviewed && <button className="primary" onClick={() => markReviewed([sel.id])}>Mark reviewed</button>}
         </aside>
       )}
+      {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
 }

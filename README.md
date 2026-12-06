@@ -37,22 +37,39 @@ Shortcuts: `Ctrl+1` … `Ctrl+6` switch pages.
 
 ## Status
 
-- ✅ Six screens on demo data: Dashboard, Transactions (with review + recategorize), Budgets, Recurring, Investments, Accounts
+- ✅ Six screens: Dashboard, Transactions (review + recategorize), Budgets, Recurring, Investments, Accounts
 - ✅ Dark and light mode follow Windows settings
-- ✅ API keys saved to Windows Credential Manager from the Accounts page
-- ⏳ SimpleFIN sync (banks and cards)
+- ✅ **SimpleFIN sync** for banks and cards: paste a setup token on the Accounts page (or try SimpleFIN's demo bank)
+  - Syncs at launch and every 6 hours while open, plus a Sync button (rate-limited to protect SimpleFIN's ~24 requests/day)
+  - First sync imports 90 days; later syncs re-check the last 14 days so late-posting and pending items settle
+  - Auto-categorization: your rules → merchant category code (MCC) → keywords. Recategorizing a transaction remembers it for that merchant
+  - Net-worth history is rebuilt backwards from transactions, so the chart has 90 days of history after the first sync
+  - Recurring charges are detected from your transactions
+- ✅ Local SQLite database in the app data folder (`%APPDATA%\com.ledger.app\ledger.db`)
 - ⏳ SnapTrade sync (Robinhood holdings)
 - ⏳ Live quotes (Finnhub WebSocket for stocks, Coinbase for crypto); demo prices tick randomly for now
-- ⏳ Local encrypted SQLite storage and net-worth history snapshots
+- ⏳ Editable budgets
+
+## Tests
+
+```bash
+cd src-tauri && cargo test
+```
+
+The live test against SimpleFIN's public demo server is opt-in:
+
+```bash
+cd src-tauri && cargo test -- --ignored live_simplefin_demo
+```
 
 ## Architecture
 
 ```
 React UI (src/)  ──invoke──▶  Rust core (src-tauri/)
   pages, charts                 secrets: Windows Credential Manager
-  store (one provider            sync:    SimpleFIN, SnapTrade  (next)
-  interface: demo now,           quotes:  Finnhub / Coinbase WS  (next)
-  real data next)                storage: SQLite                 (next)
+  store: demo data until a      sync:    SimpleFIN ✅, SnapTrade (next)
+  provider is connected,         quotes:  Finnhub / Coinbase WS  (next)
+  then real data only            storage: SQLite ✅
 ```
 
 Rules the code follows:

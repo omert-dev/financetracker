@@ -1,0 +1,432 @@
+//! Local SQLite store. One file in the app's data folder; nothing leaves this machine.
+
+use crate::categorize::{clean_merchant, guess, merchant_key};
+use crate::simplefin::{num, AccountSet};
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::collections::HashMap;
+
+pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open(path)?;
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA foreign_keys=ON;
+         CREATE TABLE IF NOT EXISTS accounts (
+           id TEXT PRIMARY KEY, provider TEXT NOT NULL, institution TEXT NOT NULL, name TEXT NOT NULL,
+           kind TEXT NOT NULL, kind_locked INTEGER NOT NULL DEFAULT 0,
+           balance REAL NOT NULL, available REAL, currency TEXT NOT NULL DEFAULT 'USD',
+           balance_date INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS transactions (
+           id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+           date TEXT NOT NULL, merchant TEXT NOT NULL, description TEXT NOT NULL, amount REAL NOT NULL,
+           mcc TEXT, category TEXT NOT NULL, category_locked INTEGER NOT NULL DEFAULT 0,
+           reviewed INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS tx_date ON transactions(date);
+         CREATE INDEX IF NOT EXISTS tx_account ON transactions(account_id, date);
+         CREATE TABLE IF NOT EXISTS category_rules (merchant_key TEXT PRIMARY KEY, category TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS balance_snapshots (
+           account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, date TEXT NOT NULL, balance REAL NOT NULL,
+           PRIMARY KEY (account_id, date));
+         CREATE TABLE IF NOT EXISTS holdings (
+           id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+           symbol TEXT NOT NULL, name TEXT NOT NULL, shares REAL NOT NULL, market_value REAL NOT NULL, cost_basis REAL);
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(c)
+}
+
+pub fn local_date(unix: i64) -> String {
+    Local.timestamp_opt(unix, 0).single().map(|d: DateTime<Local>| d.format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
+/// SimpleFIN doesn't say what type an account is, so guess from its name and sign.
+pub fn infer_kind(name: &str, balance: f64, has_holdings: bool) -> &'static str {
+    let n = name.to_lowercase();
+    let any = |ws: &[&str]| ws.iter().any(|w| n.contains(w));
+    if has_holdings || any(&["brokerage", "invest", "individual", "ira", "401k", "401(k)", "roth", "stock"]) {
+        "brokerage"
+    } else if any(&["crypto", "bitcoin"]) {
+        "crypto"
+    } else if any(&["credit", "card", "visa", "mastercard", "amex", "sapphire", "freedom", "platinum", "gold"]) || balance < 0.0 {
+        "credit"
+    } else if any(&["saving", "money market", "high-yield", "hysa", "cd "]) {
+        "savings"
+    } else {
+        "checking"
+    }
+}
+
+pub struct SyncResult {
+    pub new_transactions: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Merge one SimpleFIN response. Your edits (category, reviewed, account type) are never overwritten.
+pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str, now: i64) -> rusqlite::Result<SyncResult> {
+    let tx = c.transaction()?;
+    let rules: HashMap<String, String> = {
+        let mut st = tx.prepare("SELECT merchant_key, category FROM category_rules")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut new_count = 0;
+    let today = local_date(now);
+    // Only recent transactions land in "To review"; older history imports as already reviewed.
+    let review_cutoff = local_date(now - 14 * 86400);
+    for a in &set.accounts {
+        let org = a.org.name.clone().or(a.org.domain.clone()).unwrap_or_else(|| "Bank".into());
+        let id = format!("sf:{}:{}", a.org.id.clone().or(a.org.domain.clone()).unwrap_or_default(), a.id);
+        let balance = num(&a.balance);
+        let kind = infer_kind(&a.name, balance, !a.holdings.is_empty());
+        tx.execute(
+            "INSERT INTO accounts (id, provider, institution, name, kind, balance, available, currency, balance_date, updated_at)
+             VALUES (?1, 'simplefin', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET institution=?2, name=?3,
+               kind=CASE WHEN kind_locked=1 THEN kind ELSE ?4 END,
+               balance=?5, available=?6, currency=?7, balance_date=?8, updated_at=?9",
+            params![id, org, a.name, kind, balance, a.available_balance.as_deref().map(num), if a.currency.is_empty() { "USD" } else { &a.currency }, a.balance_date, now],
+        )?;
+        tx.execute(
+            "INSERT INTO balance_snapshots (account_id, date, balance) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, date) DO UPDATE SET balance=?3",
+            params![id, today, balance],
+        )?;
+
+        // Pending items get new ids once they post; drop the stale ones in this window first.
+        tx.execute("DELETE FROM transactions WHERE account_id=?1 AND pending=1 AND date>=?2", params![id, window_start])?;
+
+        for t in &a.transactions {
+            let tid = format!("{id}:{}", t.id);
+            let when = t.transacted_at.filter(|&x| x > 0).unwrap_or(t.posted);
+            let date = local_date(if when > 0 { when } else { now });
+            let merchant = clean_merchant(t.payee.as_deref(), &t.description);
+            let amount = num(&t.amount);
+            let text = format!("{} {} {}", merchant, t.description, t.memo.clone().unwrap_or_default());
+            let category = rules
+                .get(&merchant_key(&merchant))
+                .map(String::as_str)
+                .unwrap_or_else(|| guess(&text, t.mcc.as_deref(), amount));
+            let pending = t.pending || t.posted == 0;
+            let inserted = tx.execute(
+                "INSERT INTO transactions (id, account_id, date, merchant, description, amount, mcc, category, pending, reviewed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO NOTHING",
+                params![tid, id, date, merchant, t.description, amount, t.mcc, category, pending, date < review_cutoff],
+            )?;
+            if inserted == 1 {
+                new_count += 1;
+            } else {
+                tx.execute(
+                    "UPDATE transactions SET date=?2, amount=?3, pending=?4, description=?5 WHERE id=?1",
+                    params![tid, date, amount, pending, t.description],
+                )?;
+            }
+        }
+
+        tx.execute("DELETE FROM holdings WHERE account_id=?1", params![id])?;
+        for h in &a.holdings {
+            let symbol = h.symbol.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into());
+            tx.execute(
+                "INSERT OR REPLACE INTO holdings (id, account_id, symbol, name, shares, market_value, cost_basis) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    format!("{id}:{}", h.id), id, symbol,
+                    h.description.clone().unwrap_or_else(|| symbol.clone()),
+                    h.shares.as_deref().map(num).unwrap_or(0.0),
+                    h.market_value.as_deref().map(num).unwrap_or(0.0),
+                    h.cost_basis.as_deref().map(num)
+                ],
+            )?;
+        }
+    }
+    tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sync', ?1)", params![now.to_string()])?;
+    tx.commit()?;
+    Ok(SyncResult { new_transactions: new_count, warnings: set.errors.clone() })
+}
+
+// ───────── Reads for the UI ─────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountOut {
+    id: String,
+    name: String,
+    institution: String,
+    kind: String,
+    balance: f64,
+    updated_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TxOut {
+    id: String,
+    account_id: String,
+    date: String,
+    merchant: String,
+    amount: f64,
+    category: String,
+    reviewed: bool,
+    pending: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldingOut {
+    symbol: String,
+    name: String,
+    quantity: f64,
+    cost_basis: f64,
+    price: f64,
+    prev_close: f64,
+    kind: String,
+}
+
+#[derive(Serialize)]
+pub struct PointOut {
+    date: String,
+    value: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    accounts: Vec<AccountOut>,
+    transactions: Vec<TxOut>,
+    holdings: Vec<HoldingOut>,
+    net_worth_history: Vec<PointOut>,
+    last_sync: Option<i64>,
+}
+
+pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> {
+    let accounts: Vec<AccountOut> = c
+        .prepare("SELECT id, name, institution, kind, balance, updated_at FROM accounts ORDER BY institution, name")?
+        .query_map([], |r| {
+            Ok(AccountOut { id: r.get(0)?, name: r.get(1)?, institution: r.get(2)?, kind: r.get(3)?, balance: r.get(4)?, updated_at: local_date(r.get(5)?) })
+        })?
+        .collect::<Result<_, _>>()?;
+    let transactions: Vec<TxOut> = c
+        .prepare("SELECT id, account_id, date, merchant, amount, category, reviewed, pending FROM transactions ORDER BY date DESC, id")?
+        .query_map([], |r| {
+            Ok(TxOut { id: r.get(0)?, account_id: r.get(1)?, date: r.get(2)?, merchant: r.get(3)?, amount: r.get(4)?, category: r.get(5)?, reviewed: r.get(6)?, pending: r.get(7)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    let holdings: Vec<HoldingOut> = c
+        .prepare("SELECT h.symbol, h.name, h.shares, h.market_value, h.cost_basis, a.kind FROM holdings h JOIN accounts a ON a.id=h.account_id ORDER BY h.market_value DESC")?
+        .query_map([], |r| {
+            let shares: f64 = r.get(2)?;
+            let value: f64 = r.get(3)?;
+            let price = if shares > 0.0 { value / shares } else { 0.0 };
+            let kind: String = r.get(5)?;
+            Ok(HoldingOut {
+                symbol: r.get(0)?, name: r.get(1)?, quantity: shares,
+                cost_basis: r.get::<_, Option<f64>>(4)?.unwrap_or(value),
+                price, prev_close: price,
+                kind: if kind == "crypto" { "crypto".into() } else { "stock".into() },
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let last_sync = c.query_row("SELECT value FROM meta WHERE key='last_sync'", [], |r| r.get::<_, String>(0)).optional()?.and_then(|s| s.parse().ok());
+    let net_worth_history = net_worth_history(c, today, 365)?;
+    Ok(Snapshot { accounts, transactions, holdings, net_worth_history, last_sync })
+}
+
+/// Daily net worth. Cash and card balances are rebuilt backwards from transactions
+/// (yesterday = today − today's transactions), so the chart has history from the first sync.
+/// Investment accounts move with the market, so they use recorded snapshots and hold the
+/// earliest one flat before that.
+pub fn net_worth_history(c: &Connection, today: NaiveDate, days: i64) -> rusqlite::Result<Vec<PointOut>> {
+    let accts: Vec<(String, String, f64)> =
+        c.prepare("SELECT id, kind, balance FROM accounts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    if accts.is_empty() {
+        return Ok(vec![]);
+    }
+    let earliest_tx: Option<String> = c.query_row("SELECT MIN(date) FROM transactions", [], |r| r.get(0))?;
+    let start_limit = today - chrono::Duration::days(days - 1);
+    let start = earliest_tx
+        .and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+        .map(|d| d.max(start_limit))
+        .unwrap_or(today)
+        .min(today - chrono::Duration::days(1));
+    let n = (today - start).num_days() as usize + 1;
+    let mut totals = vec![0.0f64; n];
+
+    for (id, kind, balance) in &accts {
+        if kind == "brokerage" || kind == "crypto" {
+            let snaps: Vec<(String, f64)> = c
+                .prepare("SELECT date, balance FROM balance_snapshots WHERE account_id=?1 ORDER BY date")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut idx = 0;
+            let mut cur = snaps.first().map(|s| s.1).unwrap_or(*balance);
+            for (i, total) in totals.iter_mut().enumerate() {
+                let d = (start + chrono::Duration::days(i as i64)).format("%Y-%m-%d").to_string();
+                while idx < snaps.len() && snaps[idx].0 <= d {
+                    cur = snaps[idx].1;
+                    idx += 1;
+                }
+                *total += cur;
+            }
+        } else {
+            let daily: HashMap<String, f64> = c
+                .prepare("SELECT date, SUM(amount) FROM transactions WHERE account_id=?1 GROUP BY date")?
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut bal = *balance;
+            for i in (0..n).rev() {
+                totals[i] += bal;
+                let d = (start + chrono::Duration::days(i as i64)).format("%Y-%m-%d").to_string();
+                bal -= daily.get(&d).copied().unwrap_or(0.0);
+            }
+        }
+    }
+    Ok(totals
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| PointOut { date: (start + chrono::Duration::days(i as i64)).format("%Y-%m-%d").to_string(), value: (v * 100.0).round() / 100.0 })
+        .collect())
+}
+
+// ───────── Writes from the UI ─────────
+
+/// Recategorize one transaction and remember it for the merchant (unless the user opts out).
+/// Returns how many other transactions changed.
+pub fn set_category(c: &mut Connection, tx_id: &str, category: &str, remember: bool) -> rusqlite::Result<usize> {
+    let t = c.transaction()?;
+    t.execute("UPDATE transactions SET category=?2, category_locked=1, reviewed=1 WHERE id=?1", params![tx_id, category])?;
+    let mut others = 0;
+    if remember {
+        let merchant: Option<String> = t.query_row("SELECT merchant FROM transactions WHERE id=?1", [tx_id], |r| r.get(0)).optional()?;
+        if let Some(m) = merchant {
+            let key = merchant_key(&m);
+            if !key.is_empty() {
+                t.execute("INSERT OR REPLACE INTO category_rules (merchant_key, category) VALUES (?1, ?2)", params![key, category])?;
+                let ids: Vec<(String, String)> =
+                    t.prepare("SELECT id, merchant FROM transactions WHERE category_locked=0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+                for (id, m) in ids {
+                    if merchant_key(&m) == key {
+                        others += t.execute("UPDATE transactions SET category=?2 WHERE id=?1", params![id, category])?;
+                    }
+                }
+            }
+        }
+    }
+    t.commit()?;
+    Ok(others)
+}
+
+pub fn mark_reviewed(c: &Connection, ids: &[String]) -> rusqlite::Result<()> {
+    let mut st = c.prepare("UPDATE transactions SET reviewed=1 WHERE id=?1")?;
+    for id in ids {
+        st.execute([id])?;
+    }
+    Ok(())
+}
+
+pub fn set_account_kind(c: &Connection, id: &str, kind: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE accounts SET kind=?2, kind_locked=1 WHERE id=?1", params![id, kind])?;
+    Ok(())
+}
+
+pub fn last_sync(c: &Connection) -> Option<i64> {
+    c.query_row("SELECT value FROM meta WHERE key='last_sync'", [], |r| r.get::<_, String>(0)).ok().and_then(|s| s.parse().ok())
+}
+
+pub fn earliest_transaction(c: &Connection) -> Option<String> {
+    c.query_row("SELECT MIN(date) FROM transactions", [], |r| r.get(0)).ok().flatten()
+}
+
+pub fn delete_provider_data(c: &Connection, provider: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM accounts WHERE provider=?1", [provider])?;
+    c.execute("DELETE FROM meta WHERE key='last_sync'", [])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simplefin::parse;
+
+    fn sample(balance: &str, txs: &str) -> AccountSet {
+        parse(&format!(
+            r#"{{"errors":["Chase needs attention"],"accounts":[{{"id":"chk","name":"Everyday Checking","currency":"USD","balance":"{balance}","balance-date":0,"org":{{"name":"Chase","id":"chase"}},"transactions":[{txs}]}}]}}"#
+        ))
+        .unwrap()
+    }
+
+    fn day(d: &str) -> i64 {
+        Local.from_local_datetime(&NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap().and_hms_opt(12, 0, 0).unwrap()).unwrap().timestamp()
+    }
+
+    #[test]
+    fn sync_is_idempotent_and_keeps_user_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let txs = format!(r#"{{"id":"1","posted":{},"amount":"-12.00","description":"STARBUCKS #12","mcc":"5814"}}"#, day("2026-12-01"));
+        let r = apply_simplefin(&mut c, &sample("100", &txs), "2026-11-01", day("2026-12-02")).unwrap();
+        assert_eq!(r.new_transactions, 1);
+        assert_eq!(r.warnings, vec!["Chase needs attention"]);
+
+        set_category(&mut c, "sf:chase:chk:1", "shopping", true).unwrap();
+        let r2 = apply_simplefin(&mut c, &sample("100", &txs), "2026-11-01", day("2026-12-02")).unwrap();
+        assert_eq!(r2.new_transactions, 0);
+        let cat: String = c.query_row("SELECT category FROM transactions", [], |r| r.get(0)).unwrap();
+        assert_eq!(cat, "shopping");
+
+        // A new Starbucks visit picks up the remembered rule.
+        let more = format!(r#"{txs},{{"id":"2","posted":{},"amount":"-5.00","description":"Starbucks #99","mcc":"5814"}}"#, day("2026-12-02"));
+        apply_simplefin(&mut c, &sample("95", &more), "2026-11-01", day("2026-12-02")).unwrap();
+        let cat2: String = c.query_row("SELECT category FROM transactions WHERE id LIKE '%:2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(cat2, "shopping");
+    }
+
+    #[test]
+    fn history_rebuilds_backwards_from_transactions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let txs = format!(
+            r#"{{"id":"1","posted":{},"amount":"1000","description":"PAYROLL"}},{{"id":"2","posted":{},"amount":"-200","description":"Rent"}}"#,
+            day("2026-12-01"),
+            day("2026-12-03")
+        );
+        apply_simplefin(&mut c, &sample("5000", &txs), "2026-11-01", day("2026-12-04")).unwrap();
+        let h = net_worth_history(&c, NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(), 365).unwrap();
+        let v: Vec<(&str, f64)> = h.iter().map(|p| (p.date.as_str(), p.value)).collect();
+        assert_eq!(v, vec![("2026-12-01", 5200.0), ("2026-12-02", 5200.0), ("2026-12-03", 5000.0), ("2026-12-04", 5000.0)]);
+    }
+
+    #[test]
+    fn pending_items_are_replaced_when_they_post() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let p = format!(r#"{{"id":"p1","posted":0,"transacted_at":{},"amount":"-9","description":"Uber","pending":true}}"#, day("2026-12-02"));
+        apply_simplefin(&mut c, &sample("10", &p), "2026-11-01", day("2026-12-02")).unwrap();
+        let posted = format!(r#"{{"id":"x9","posted":{},"amount":"-9","description":"Uber"}}"#, day("2026-12-03"));
+        apply_simplefin(&mut c, &sample("1", &posted), "2026-11-01", day("2026-12-03")).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn only_recent_transactions_need_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let txs = format!(
+            r#"{{"id":"old","posted":{},"amount":"-5","description":"Old"}},{{"id":"new","posted":{},"amount":"-5","description":"New"}}"#,
+            day("2026-10-01"),
+            day("2026-12-01")
+        );
+        apply_simplefin(&mut c, &sample("10", &txs), "2026-09-01", day("2026-12-02")).unwrap();
+        let unreviewed: Vec<String> = c.prepare("SELECT description FROM transactions WHERE reviewed=0").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(unreviewed, vec!["New"]);
+    }
+
+    #[test]
+    fn account_kinds() {
+        assert_eq!(infer_kind("Sapphire Preferred", -400.0, false), "credit");
+        assert_eq!(infer_kind("High-Yield Savings", 10.0, false), "savings");
+        assert_eq!(infer_kind("Robinhood Individual", 10.0, false), "brokerage");
+        assert_eq!(infer_kind("Total Checking", 10.0, false), "checking");
+    }
+}

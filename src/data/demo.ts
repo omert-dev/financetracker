@@ -2,6 +2,7 @@
 // Everything here is made up; the app labels itself "Demo data" while this provider is active.
 
 import type { Account, Category, Holding, NetWorthPoint, Transaction } from "./types";
+export { categories, categoryById } from "./categories";
 
 function rng(seed: number) {
   return () => {
@@ -13,26 +14,6 @@ function rng(seed: number) {
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 export const TODAY = new Date();
-
-export const categories: Category[] = [
-  { id: "groceries", name: "Groceries", emoji: "🛒", budget: 450 },
-  { id: "dining", name: "Dining", emoji: "🍜", budget: 300 },
-  { id: "transport", name: "Transport", emoji: "🚇", budget: 150 },
-  { id: "shopping", name: "Shopping", emoji: "🛍️", budget: 250 },
-  { id: "subscriptions", name: "Subscriptions", emoji: "🔁", budget: 80 },
-  { id: "rent", name: "Rent", emoji: "🏠", budget: 1650 },
-  { id: "utilities", name: "Utilities", emoji: "💡", budget: 160 },
-  { id: "entertainment", name: "Entertainment", emoji: "🎬", budget: 120 },
-  { id: "health", name: "Health", emoji: "🩺", budget: 60 },
-  { id: "travel", name: "Travel", emoji: "✈️" },
-  { id: "income", name: "Income", emoji: "💼" },
-  { id: "transfer", name: "Transfer", emoji: "↔️" },
-];
-
-export const categoryById = Object.fromEntries(categories.map((c) => [c.id, c])) as Record<
-  Category["id"],
-  Category
->;
 
 export const accounts: Account[] = [
   { id: "chk", name: "Everyday Checking", institution: "Chase", kind: "checking", balance: 6842.17, mask: "4021", updatedAt: iso(TODAY) },

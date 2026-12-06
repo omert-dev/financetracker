@@ -16,4 +16,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Secrets (SimpleFIN access URL, SnapTrade keys) go in Windows Credential Manager,
 # never in the database, config files or the frontend bundle.
-keyring = { version = "3", features = ["windows-native", "apple-native"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+url = "2"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
