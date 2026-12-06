@@ -18,11 +18,16 @@ export interface RecurringCharge {
  * Merchant identity that survives store numbers and reference codes:
  * "SPOTIFY P2B3C4 NY" and "Spotify 88812" → "spotify".
  */
+// Same list as NOISE in src-tauri/src/categorize.rs, so keys match the app's rules.
+const NOISE = new Set(("pos debit credit card purchase purchases checkcard check visa mastercard dda recurring ach online web pmt pymt " +
+  "payment authorized on auth sq tst sp in py pp paypal withdrawal transaction trans xx xxxx ref id des indn co ppd ccd mobile " +
+  "contactless intl int'l fee the").split(" "));
+
 export function merchantKey(m: string) {
   return m
     .toLowerCase()
     .split(/[^a-z0-9&']+/)
-    .filter((w) => w && !/\d/.test(w) && w.length > 1)
+    .filter((w) => w.length > 1 && !/\d/.test(w) && !NOISE.has(w))
     .slice(0, 2)
     .join(" ");
 }

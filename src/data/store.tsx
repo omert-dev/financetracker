@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, isTauri, type Snapshot, type SyncReport } from "../lib/native";
 import * as demo from "./demo";
+import { merchantKey } from "../lib/recurring";
 import { categories } from "./categories";
 import type { Account, CategoryId, CategoryRule, Holding, NetWorthPoint, Transaction } from "./types";
 
@@ -20,7 +21,14 @@ interface Store {
   ready: boolean;
   accounts: Account[];
   holdings: Holding[];
+  /** Everything that counts: excluded transactions are already removed. */
   transactions: Transaction[];
+  /** Including excluded ones (for the Transactions page). */
+  allTransactions: Transaction[];
+  /** Leave transactions out of spending and budgets; `wholeMerchant` also covers past and future ones. */
+  setExcluded: (ids: string[], excluded: boolean, wholeMerchant?: boolean) => Promise<void>;
+  /** Average price you paid per share; null goes back to the broker's number. */
+  setAvgCost: (accountId: string, symbol: string, avg: number | null) => void;
   netWorthHistory: NetWorthPoint[];
   /** Daily closes per symbol, for 1W/1M/1Y gains and the portfolio chart. */
   priceHistory: Record<string, NetWorthPoint[]>;
@@ -171,7 +179,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         demoPrices: false,
         accounts: live.accounts,
         holdings: live.holdings,
-        transactions: live.transactions,
+        transactions: live.transactions.filter((t) => !t.excluded),
+        allTransactions: live.transactions,
+        setExcluded: async (ids, excluded, wholeMerchant = false) => {
+          await api.setExcluded(ids, excluded, wholeMerchant);
+          await reload();
+        },
+        setAvgCost: (accountId, symbol, avg) => save(`avgcost:${accountId}|${symbol}`, avg == null ? null : String(avg)),
         netWorthHistory: live.netWorthHistory,
         priceHistory: live.priceHistory ?? {},
         netWorth: counted.reduce((s, a) => s + a.balance, 0),
@@ -212,7 +226,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       demoPrices: true,
       accounts,
       holdings,
-      transactions: demoTx,
+      transactions: demoTx.filter((t) => !t.excluded),
+      allTransactions: demoTx,
+      setExcluded: async (ids, excluded, wholeMerchant = false) => {
+        setDemoTx((ts) => {
+          const keys = new Set(wholeMerchant ? ts.filter((t) => ids.includes(t.id)).map((t) => merchantKey(t.merchant)) : []);
+          return ts.map((t) => (ids.includes(t.id) || keys.has(merchantKey(t.merchant)) ? { ...t, excluded } : t));
+        });
+      },
+      setAvgCost: () => {},
       netWorthHistory: [...demoHistory.slice(0, -1), { date: demoHistory[demoHistory.length - 1].date, value: netWorth }],
       priceHistory: demo.priceHistory,
       netWorth,

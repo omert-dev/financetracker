@@ -82,6 +82,8 @@ fn set_account_kind(state: State<AppState>, id: String, kind: String) -> CmdResu
 fn set_setting(state: State<AppState>, key: String, value: Option<String>) -> CmdResult<()> {
     let ok = if let Some(cat) = key.strip_prefix("budget:") {
         CATEGORIES.contains(&cat) && value.as_deref().is_none_or(|v| v == "none" || v.parse::<f64>().is_ok_and(|n| n >= 0.0 && n < 1e9))
+    } else if let Some(rest) = key.strip_prefix("avgcost:") {
+        rest.contains('|') && rest.len() < 300 && value.as_deref().is_none_or(|v| v.parse::<f64>().is_ok_and(|n| n > 0.0 && n < 1e9))
     } else if let Some(m) = key.strip_prefix("recurring:") {
         !m.is_empty() && m.len() < 200 && value.as_deref().is_none_or(|v| v == "yes" || v == "no")
     } else {
@@ -91,6 +93,11 @@ fn set_setting(state: State<AppState>, key: String, value: Option<String>) -> Cm
         return Err("invalid setting".into());
     }
     db::set_setting(&state.db.lock().unwrap(), &key, value.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_excluded(state: State<AppState>, ids: Vec<String>, excluded: bool, whole_merchant: bool) -> CmdResult<usize> {
+    db::set_excluded(&mut state.db.lock().unwrap(), &ids, excluded, whole_merchant).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -108,7 +115,9 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn = db::open(&dir.join("ledger.db"))?;
+            let mut conn = db::open(&dir.join("ledger.db"))?;
+            // Apply any improvements to automatic categorization to existing transactions.
+            let _ = db::recategorize_auto(&mut conn);
             app.manage(AppState { db: std::sync::Mutex::new(conn), syncing: tokio::sync::Mutex::new(()), pricing: tokio::sync::Mutex::new(()) });
             sync::start_background(app.handle().clone());
             Ok(())
@@ -127,6 +136,7 @@ pub fn run() {
             set_account_kind,
             set_account_flags,
             set_setting,
+            set_excluded,
             delete_rule
         ])
         .run(tauri::generate_context!())

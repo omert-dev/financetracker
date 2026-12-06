@@ -50,6 +50,8 @@ export interface Transaction {
   categorySource?: string | null;
   /** Raw bank description. */
   description?: string;
+  /** Left out of spending, budgets and recurring. */
+  excluded?: boolean;
 }
 
 export interface Holding {
@@ -59,6 +61,8 @@ export interface Holding {
   quantity: number;
   /** Total paid, dollars. null when the broker doesn't report it. */
   costBasis: number | null;
+  /** "you" when you typed the average cost, otherwise the broker's number. */
+  costSource?: "bank" | "you";
   /** Price comes from the market feed (false = last bank sync). */
   live?: boolean;
   priceAsOf?: number | null;

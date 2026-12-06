@@ -140,6 +140,9 @@ pub struct SfHolding {
     pub market_value: Option<String>,
     #[serde(default)]
     pub cost_basis: Option<String>,
+    /// Per-share price paid, when the bank reports it.
+    #[serde(default)]
+    pub purchase_price: Option<String>,
 }
 
 pub fn num(s: &str) -> f64 {

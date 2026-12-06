@@ -34,6 +34,7 @@ export const api = {
   markReviewed: (ids: string[]) => invoke<void>("mark_reviewed", { ids }),
   setAccountKind: (id: string, kind: Account["kind"]) => invoke<void>("set_account_kind", { id, kind }),
   setSetting: (key: string, value: string | null) => invoke<void>("set_setting", { key, value }),
+  setExcluded: (ids: string[], excluded: boolean, wholeMerchant: boolean) => invoke<number>("set_excluded", { ids, excluded, wholeMerchant }),
   deleteRule: (merchantKey: string) => invoke<void>("delete_rule", { merchantKey }),
   setAccountFlags: (id: string, excluded: boolean, inverted: boolean) => invoke<void>("set_account_flags", { id, excluded, inverted }),
   onSync: (started: () => void, finished: (r: SyncReport) => void, pricesUpdated: () => void) => {

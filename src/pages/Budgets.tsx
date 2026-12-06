@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { CategoryChip } from "../components/CategoryPicker";
 import { Avatar, Card, Meter } from "../components/ui";
 import { categories, categoryById } from "../data/categories";
 import { spendByCategory, useStore } from "../data/store";
@@ -148,7 +149,7 @@ export function Budgets({ focus, onFocusHandled }: { focus?: CategoryId | null; 
 function CategoryDrawer({ category, month, monthName, spent, spentPrev, transactions, onClose }: {
   category: CategoryId; month: string; monthName: string; spent: number; spentPrev: number; transactions: Transaction[]; onClose: () => void;
 }) {
-  const { recategorize, accounts, budgets } = useStore();
+  const { recategorize, accounts, budgets, setExcluded } = useStore();
   const c = { ...categoryById[category], budget: budgets[category] };
   const [sort, setSort] = useState<"date" | "amount">("date");
 
@@ -212,11 +213,10 @@ function CategoryDrawer({ category, month, monthName, spent, spentPrev, transact
             </div>
             <div className="tx-side">
               <div className="tx-amt">{money(-t.amount)}</div>
-              <select className="move" value="" aria-label={`Move ${t.merchant} to another category`}
-                onChange={(e) => e.target.value && recategorize(t.id, e.target.value as CategoryId, false)}>
-                <option value="">Move to…</option>
-                {categories.filter((x) => x.id !== category).map((x) => <option key={x.id} value={x.id}>{x.emoji} {x.name}</option>)}
-              </select>
+              <div className="tx-actions">
+                <CategoryChip value={t.category} onPick={(c) => c !== t.category && recategorize(t.id, c, false)} />
+                <button className="icon-btn" title="Exclude from spending & budgets" aria-label={`Exclude ${t.merchant} from spending`} onClick={() => setExcluded([t.id], true)}>⊘</button>
+              </div>
             </div>
           </li>
         ))}

@@ -153,7 +153,7 @@ function HoldingsTable({ account, holdings, history }: { account: Account; holdi
       ) : (
         <table className="holdings">
           <thead>
-            <tr><th>Name</th><th className="r">Price</th><th className="r">Today</th><th className="r">Shares</th><th className="r">Value</th><th className="r">Total return</th></tr>
+            <tr><th>Name</th><th className="r">Price</th><th className="r">Today</th><th className="r">Shares</th><th className="r" title="Average price you paid per share. Click to correct it.">Avg cost</th><th className="r">Value</th><th className="r">Total return</th></tr>
           </thead>
           <tbody>
             {rows.map((h) => {
@@ -166,19 +166,58 @@ function HoldingsTable({ account, holdings, history }: { account: Account; holdi
                   <td className="r num">{money(h.price)}</td>
                   <td className="r"><Delta value={day} text={`${signedMoney(h.quantity * (h.price - h.prevClose))} (${signedPct(day)})`} /></td>
                   <td className="r num">{h.quantity.toLocaleString("en-US", { maximumFractionDigits: 4 })}</td>
+                  <td className="r"><AvgCost h={h} /></td>
                   <td className="r num"><b>{money(value)}</b></td>
                   <td className="r">
-                    {ret != null ? <Delta value={ret} text={`${signedMoney(ret)} (${signedPct(h.costBasis ? ret / h.costBasis : 0)})`} /> : <span className="muted small" title="Your broker didn't report what you paid">Not reported</span>}
+                    {ret != null ? (
+                      <>
+                        <Delta value={ret} text={`${signedMoney(ret)} (${signedPct(h.costBasis ? ret / h.costBasis : 0)})`} />
+                        {h.costSource !== "you" && h.costBasis != null && (h.costBasis <= 0 || ret / h.costBasis > 5) && (
+                          <div className="muted small" title="Your broker's cost basis looks off. Click the average cost to enter what you really paid per share.">Looks wrong? Fix avg cost</div>
+                        )}
+                      </>
+                    ) : <span className="muted small" title="Your broker didn't report what you paid. Enter your average cost to see your return.">Add avg cost</span>}
                   </td>
                 </tr>
               );
             })}
             {cash >= 1 && (
-              <tr><td><div className="name-cell"><span className="avatar" style={{ width: 30, height: 30, ["--h" as string]: 140, fontSize: 11 }}>$</span><b>Cash</b></div></td><td /><td /><td /><td className="r num"><b>{money(cash)}</b></td><td /></tr>
+              <tr><td><div className="name-cell"><span className="avatar" style={{ width: 30, height: 30, ["--h" as string]: 140, fontSize: 11 }}>$</span><b>Cash</b></div></td><td /><td /><td /><td /><td className="r num"><b>{money(cash)}</b></td><td /></tr>
             )}
           </tbody>
         </table>
       )}
     </Card>
+  );
+}
+
+/** Average cost per share, editable: banks sometimes report it wrong, which flips gains and losses. */
+function AvgCost({ h }: { h: Holding }) {
+  const { setAvgCost, source } = useStore();
+  const avg = h.costBasis != null && h.quantity ? h.costBasis / h.quantity : null;
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const start = () => { setText(avg != null ? avg.toFixed(2) : ""); setEditing(true); };
+  const save = () => {
+    const v = Number(text.replace(/[$,\s]/g, ""));
+    if (text.trim() === "") setAvgCost(h.accountId, h.symbol, null);
+    else if (Number.isFinite(v) && v > 0) setAvgCost(h.accountId, h.symbol, v);
+    setEditing(false);
+  };
+  if (editing) {
+    return (
+      <span className="avg-edit">
+        <input autoFocus inputMode="decimal" value={text} placeholder="per share" aria-label={`Average cost per share of ${h.symbol}`}
+          onChange={(e) => setText(e.target.value)} onBlur={save}
+          onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setEditing(false); }} />
+        {h.costSource === "you" && <button className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => { setAvgCost(h.accountId, h.symbol, null); setEditing(false); }} title="Use your broker's number again">Reset</button>}
+      </span>
+    );
+  }
+  return (
+    <button className="avg-btn num" onClick={start} disabled={source !== "live"} title={source !== "live" ? "Editable once your accounts are connected" : h.costSource === "you" ? "You set this. Click to change." : "From your broker. Click to correct it."}>
+      {avg != null ? money(avg) : <span className="muted">Set</span>}
+      {h.costSource === "you" && <span className="pill quiet">You</span>}
+    </button>
   );
 }

@@ -43,6 +43,7 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
         let _ = c.execute(&format!("ALTER TABLE accounts ADD COLUMN {col}"), []);
     }
     let _ = c.execute("ALTER TABLE transactions ADD COLUMN category_source TEXT", []);
+    let _ = c.execute("ALTER TABLE transactions ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0", []);
     c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])?;
     Ok(c)
 }
@@ -68,6 +69,35 @@ pub fn infer_kind(name: &str, balance: f64, has_holdings: bool) -> &'static str 
     }
 }
 
+/// What you paid in total for a position. Banks disagree on what `cost_basis` means: some send
+/// the total, some (wrongly) the per-share price. Cross-check it against `purchase_price` × shares,
+/// and when there's nothing to check against, pick the reading that's plausible next to today's value.
+pub fn total_cost(shares: f64, cost_basis: Option<f64>, purchase_price: Option<f64>, market_value: f64) -> Option<f64> {
+    let cb = cost_basis.filter(|v| *v > 0.0);
+    let pp = purchase_price.filter(|v| *v > 0.0);
+    let close = |a: f64, b: f64| (a - b).abs() <= 0.02 * b.abs().max(0.01);
+    if shares <= 0.0 {
+        return cb;
+    }
+    match (cb, pp) {
+        (Some(cb), Some(pp)) => {
+            let total = pp * shares;
+            Some(if close(cb, total) { cb } else { total })
+        }
+        (None, Some(pp)) => Some(pp * shares),
+        (Some(cb), None) => {
+            let price = market_value / shares;
+            let ratio = |a: f64, b: f64| b > 0.0 && (0.2..=5.0).contains(&(a / b));
+            if shares > 1.5 && !ratio(cb, market_value) && ratio(cb, price) {
+                Some(cb * shares)
+            } else {
+                Some(cb)
+            }
+        }
+        (None, None) => None,
+    }
+}
+
 pub struct SyncResult {
     pub new_transactions: usize,
     pub warnings: Vec<String>,
@@ -79,6 +109,11 @@ pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str,
     let rules: HashMap<String, String> = {
         let mut st = tx.prepare("SELECT merchant_key, category FROM category_rules")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let exclude_keys: std::collections::HashSet<String> = {
+        let mut st = tx.prepare("SELECT substr(key, 9) FROM settings WHERE key LIKE 'exclude:%' AND value='yes'")?;
+        let rows = st.query_map([], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
     let mut new_count = 0;
@@ -120,10 +155,10 @@ pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str,
             };
             let pending = t.pending || t.posted == 0;
             let inserted = tx.execute(
-                "INSERT INTO transactions (id, account_id, date, merchant, description, amount, mcc, category, pending, reviewed, category_source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO transactions (id, account_id, date, merchant, description, amount, mcc, category, pending, reviewed, category_source, excluded)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO NOTHING",
-                params![tid, id, date, merchant, t.description, amount, t.mcc, category, pending, date < review_cutoff, source],
+                params![tid, id, date, merchant, t.description, amount, t.mcc, category, pending, date < review_cutoff, source, exclude_keys.contains(&merchant_key(&merchant))],
             )?;
             if inserted == 1 {
                 new_count += 1;
@@ -145,8 +180,12 @@ pub fn apply_simplefin(c: &mut Connection, set: &AccountSet, window_start: &str,
                     h.description.clone().unwrap_or_else(|| symbol.clone()),
                     h.shares.as_deref().map(num).unwrap_or(0.0),
                     h.market_value.as_deref().map(num).unwrap_or(0.0),
-                    // Some banks report 0 when they don't know the cost basis.
-                    h.cost_basis.as_deref().map(num).filter(|v| *v > 0.0)
+                    total_cost(
+                        h.shares.as_deref().map(num).unwrap_or(0.0),
+                        h.cost_basis.as_deref().map(num),
+                        h.purchase_price.as_deref().map(num),
+                        h.market_value.as_deref().map(num).unwrap_or(0.0),
+                    )
                 ],
             )?;
         }
@@ -188,6 +227,8 @@ pub struct TxOut {
     /// Why it has this category: "you", "rule", "mcc:5411", "keyword:netflix", "money-in", "default".
     category_source: Option<String>,
     description: String,
+    /// Left out of budgets, spending and recurring.
+    excluded: bool,
 }
 
 #[derive(Serialize)]
@@ -199,6 +240,8 @@ pub struct HoldingOut {
     quantity: f64,
     /// Total paid; None when the broker doesn't report it.
     cost_basis: Option<f64>,
+    /// "you" when you entered the average cost yourself, "bank" when it came from the sync.
+    cost_source: Option<String>,
     price: f64,
     prev_close: f64,
     kind: String,
@@ -238,7 +281,9 @@ pub struct RuleOut {
 }
 
 pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> {
-    let rows: Vec<(HoldingOut, f64)> = c
+    let settings: HashMap<String, String> =
+        c.prepare("SELECT key, value FROM settings")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let mut rows: Vec<(HoldingOut, f64)> = c
         .prepare(
             "SELECT h.account_id, h.symbol, h.name, h.shares, h.market_value, h.cost_basis, a.kind, q.price, q.prev_close, q.as_of
              FROM holdings h JOIN accounts a ON a.id=h.account_id LEFT JOIN quotes q ON q.symbol=h.symbol AND q.missing=0
@@ -251,9 +296,11 @@ pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> 
             let kind: String = r.get(6)?;
             let live_price: Option<f64> = r.get(7)?;
             let price = live_price.unwrap_or(synced_price);
+            let bank_cost: Option<f64> = r.get(5)?;
             Ok((HoldingOut {
                 account_id: r.get(0)?, symbol: r.get(1)?, name: r.get(2)?, quantity: shares,
-                cost_basis: r.get(5)?,
+                cost_source: bank_cost.map(|_| "bank".to_string()),
+                cost_basis: bank_cost,
                 price,
                 prev_close: r.get::<_, Option<f64>>(8)?.unwrap_or(price),
                 kind: if kind == "crypto" { "crypto".into() } else { "stock".into() },
@@ -262,6 +309,13 @@ pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> 
             }, value))
         })?
         .collect::<Result<_, _>>()?;
+    // Average cost you typed in (from Robinhood) beats whatever the bank reported.
+    for (h, _) in rows.iter_mut() {
+        if let Some(avg) = settings.get(&format!("avgcost:{}|{}", h.account_id, h.symbol)).and_then(|v| v.parse::<f64>().ok()) {
+            h.cost_basis = Some(avg * h.quantity);
+            h.cost_source = Some("you".into());
+        }
+    }
     // Investment balances move with live prices: balance + Σ (shares × live price − synced value).
     let mut live_delta: HashMap<String, f64> = HashMap::new();
     for (h, synced_value) in &rows {
@@ -297,18 +351,16 @@ pub fn snapshot(c: &Connection, today: NaiveDate) -> rusqlite::Result<Snapshot> 
         })?
         .collect::<Result<_, _>>()?;
     let transactions: Vec<TxOut> = c
-        .prepare("SELECT id, account_id, date, merchant, amount, category, reviewed, pending, mcc, category_source, description FROM transactions ORDER BY date DESC, id")?
+        .prepare("SELECT id, account_id, date, merchant, amount, category, reviewed, pending, mcc, category_source, description, excluded FROM transactions ORDER BY date DESC, id")?
         .query_map([], |r| {
             Ok(TxOut {
                 id: r.get(0)?, account_id: r.get(1)?, date: r.get(2)?, merchant: r.get(3)?, amount: r.get(4)?, category: r.get(5)?,
-                reviewed: r.get(6)?, pending: r.get(7)?, mcc: r.get(8)?, category_source: r.get(9)?, description: r.get(10)?,
+                reviewed: r.get(6)?, pending: r.get(7)?, mcc: r.get(8)?, category_source: r.get(9)?, description: r.get(10)?, excluded: r.get(11)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     let last_sync = c.query_row("SELECT value FROM meta WHERE key='last_sync'", [], |r| r.get::<_, String>(0)).optional()?.and_then(|s| s.parse().ok());
     let net_worth_history = net_worth_history(c, today, 365)?;
-    let settings: HashMap<String, String> =
-        c.prepare("SELECT key, value FROM settings")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     let rules: Vec<RuleOut> = {
         let raw: Vec<(String, String)> =
             c.prepare("SELECT merchant_key, category FROM category_rules ORDER BY merchant_key")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
@@ -465,6 +517,81 @@ pub fn set_setting(c: &Connection, key: &str, value: Option<&str>) -> rusqlite::
     Ok(())
 }
 
+/// Exclude (or restore) transactions. With `whole_merchant`, also remember it so future
+/// transactions from that merchant arrive excluded.
+pub fn set_excluded(c: &mut Connection, ids: &[String], excluded: bool, whole_merchant: bool) -> rusqlite::Result<usize> {
+    let t = c.transaction()?;
+    let mut changed = 0;
+    for id in ids {
+        changed += t.execute("UPDATE transactions SET excluded=?2 WHERE id=?1", params![id, excluded])?;
+        if whole_merchant {
+            let merchant: Option<String> = t.query_row("SELECT merchant FROM transactions WHERE id=?1", [id], |r| r.get(0)).optional()?;
+            if let Some(m) = merchant {
+                let key = merchant_key(&m);
+                if key.is_empty() {
+                    continue;
+                }
+                if excluded {
+                    t.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'yes')", [format!("exclude:{key}")])?;
+                } else {
+                    t.execute("DELETE FROM settings WHERE key=?1", [format!("exclude:{key}")])?;
+                }
+                let all: Vec<(String, String)> = t.prepare("SELECT id, merchant FROM transactions")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+                for (tid, tm) in all {
+                    if tid != *id && merchant_key(&tm) == key {
+                        changed += t.execute("UPDATE transactions SET excluded=?2 WHERE id=?1", params![tid, excluded])?;
+                    }
+                }
+            }
+        }
+    }
+    t.commit()?;
+    Ok(changed)
+}
+
+/// Re-run automatic categorization on everything you haven't categorized yourself, so
+/// improvements to the rules reach old transactions too. Returns how many changed.
+pub fn recategorize_auto(c: &mut Connection) -> rusqlite::Result<usize> {
+    let t = c.transaction()?;
+    // Rules saved before the noise cleanup may be keyed on "pos debit" etc.: re-key or drop them.
+    let old: Vec<(String, String)> =
+        t.prepare("SELECT merchant_key, category FROM category_rules")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (k, cat) in old {
+        let nk = merchant_key(&k);
+        if nk != k {
+            t.execute("DELETE FROM category_rules WHERE merchant_key=?1", [&k])?;
+            if !nk.is_empty() {
+                t.execute("INSERT OR IGNORE INTO category_rules (merchant_key, category) VALUES (?1, ?2)", params![nk, cat])?;
+            }
+        }
+    }
+    let rules: HashMap<String, String> =
+        t.prepare("SELECT merchant_key, category FROM category_rules")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let rows: Vec<(String, String, String, Option<String>, f64, String)> = t
+        .prepare("SELECT id, merchant, description, mcc, amount, category FROM transactions WHERE category_locked=0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut changed = 0;
+    for (id, raw_merchant, description, mcc, amount, old) in rows {
+        let merchant = crate::categorize::clean_merchant(None, &raw_merchant);
+        let (cat, src) = match rules.get(&merchant_key(&merchant)) {
+            Some(c) => (c.clone(), "rule".to_string()),
+            None => {
+                let (c, s) = guess_with_reason(&format!("{merchant} {description}"), mcc.as_deref(), amount);
+                (c.to_string(), s)
+            }
+        };
+        if cat != old || merchant != raw_merchant {
+            t.execute("UPDATE transactions SET category=?2, category_source=?3, merchant=?4 WHERE id=?1", params![id, cat, src, merchant])?;
+            changed += 1;
+        } else {
+            t.execute("UPDATE transactions SET category_source=?2 WHERE id=?1 AND category_source IS NULL", params![id, src])?;
+        }
+    }
+    t.commit()?;
+    Ok(changed)
+}
+
 pub fn delete_rule(c: &Connection, merchant_key: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM category_rules WHERE merchant_key=?1", [merchant_key])?;
     Ok(())
@@ -606,6 +733,33 @@ mod tests {
         // Re-syncing doesn't undo the user's choices.
         apply_simplefin(&mut c, &set, "2026-11-01", day("2026-12-02")).unwrap();
         assert_eq!(total(&c), 700.0);
+    }
+
+    #[test]
+    fn cost_basis_is_read_as_a_total_or_per_share_correctly() {
+        // Demo bank: total 55 = 0.10 × 550.
+        assert_eq!(total_cost(550.0, Some(55.0), Some(0.10), 105_884.8), Some(55.0));
+        // Bank put the per-share price in cost_basis: 10 shares bought at $150, now $140.
+        assert_eq!(total_cost(10.0, Some(150.0), Some(150.0), 1400.0), Some(1500.0));
+        // No purchase price; $150 can't be the total for a $1,400 position, but works per share.
+        assert_eq!(total_cost(10.0, Some(150.0), None, 1400.0), Some(1500.0));
+        // A real total is left alone.
+        assert_eq!(total_cost(10.0, Some(1500.0), None, 1400.0), Some(1500.0));
+        assert_eq!(total_cost(10.0, Some(0.0), None, 1400.0), None);
+    }
+
+    #[test]
+    fn excluding_a_merchant_covers_past_and_future_transactions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = open(&dir.path().join("t.db")).unwrap();
+        let txs = format!(r#"{{"id":"1","posted":{},"amount":"-50","description":"VENMO PAYMENT 1001"}},{{"id":"2","posted":{},"amount":"-9","description":"Chipotle"}}"#, day("2026-12-01"), day("2026-12-01"));
+        apply_simplefin(&mut c, &sample("100", &txs), "2026-11-01", day("2026-12-02")).unwrap();
+        set_excluded(&mut c, &["sf:chase:chk:1".into()], true, true).unwrap();
+        let more = format!(r#"{txs},{{"id":"3","posted":{},"amount":"-20","description":"VENMO PAYMENT 2002"}}"#, day("2026-12-02"));
+        apply_simplefin(&mut c, &sample("100", &more), "2026-11-01", day("2026-12-02")).unwrap();
+        let ex: Vec<String> = c.prepare("SELECT id FROM transactions WHERE excluded=1 ORDER BY id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(ex, vec!["sf:chase:chk:1", "sf:chase:chk:3"]);
     }
 
     #[test]

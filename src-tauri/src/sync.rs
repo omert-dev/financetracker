@@ -94,6 +94,7 @@ pub async fn run(app: &AppHandle, force: bool) -> SyncReport {
             }
         }
     }
+    let _ = db::recategorize_auto(&mut state.db.lock().unwrap());
     if report.ok && !history_loaded {
         // Only now is the full first-sync history in place; until then, retry it every time.
         let _ = db::set_meta(&state.db.lock().unwrap(), "history_loaded", "1");
